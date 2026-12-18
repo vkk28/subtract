@@ -43,6 +43,18 @@ describe('Authorization, multi-tenant isolation, redaction, and spoofing defense
     if (listB.ok) expect(listB.data.routines).toHaveLength(0);
   });
 
+  it('lists live routines only to participants (titles are not public within an installation)', async () => {
+    const h = await createLiveHarness();
+    await seedLiveRoutine(h, 'live-secret', 'inst-a', 'user-coord');
+
+    const coord = await h.service.listRoutines(makeLiveCtx('inst-a', 'user-coord'), { mode: 'LIVE' });
+    expect(coord.ok && coord.data.routines.map((r) => r.reviewId)).toEqual(['live-secret']);
+
+    const outsider = await h.service.listRoutines(makeLiveCtx('inst-a', 'user-outsider'), { mode: 'LIVE' });
+    expect(outsider.ok).toBe(true);
+    if (outsider.ok) expect(outsider.data.routines).toHaveLength(0);
+  });
+
   it('blocks access immediately when Jira anchor permission is revoked after capture', async () => {
     const h = await createLiveHarness();
     await seedLiveRoutine(h, 'live-1', 'inst-a', 'user-coord');

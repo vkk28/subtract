@@ -1082,10 +1082,13 @@ export class SubtractService {
         await ensureSampleRoutine({ store, namespace: tenantKey, scenarioKey: 'hr', nowIso: now });
       }
       const heads = await store.listHeads(tenantKey);
+      // Live: only list routines the caller participates in (titles are not public; §9.2 assignment scoping).
+      const liveActor = mode === 'LIVE' ? resolveEffectiveActor(ctx, 'LIVE') : null;
       const summaries = [];
       for (const h of heads) {
         const v = await store.getVersion(tenantKey, h.routineId, h.activeConfigVersion);
         if (!v) continue;
+        if (liveActor && !v.config.participants.some((p) => p.actorId === liveActor)) continue;
         summaries.push({
           reviewId: h.routineId,
           title: v.config.title,
