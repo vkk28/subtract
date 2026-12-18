@@ -16,8 +16,10 @@ import type {
   CycleRecordRow,
   RoutineHeadRow,
   RoutineVersionRow,
+  NotificationRow,
   RunRecord,
   SetupDraftRow,
+  SharedTaskRow,
   SnapshotPayload,
   TrialStore,
 } from '../../application/ports';
@@ -820,6 +822,71 @@ export class ForgeSqlTrialStore implements TrialStore {
     return rows[0] ? (JSON.parse(rows[0].payload_json) as JobCheckpoint) : null;
   }
 
+  async setArchived(installationId: string, routineId: string, by: string, at: string, reason: string): Promise<void> {
+    await this.exec.update(
+      `REPLACE INTO routine_archive (installation_id, routine_id, archived_by, archived_at, reason) VALUES (?, ?, ?, ?, ?)`,
+      [installationId, routineId, by, at, reason.slice(0, 500)],
+    );
+  }
+  async getArchive(installationId: string, routineId: string) {
+    const rows = await this.exec.query<{ archived_by: string; archived_at: string; reason: string }>(
+      `SELECT archived_by, archived_at, reason FROM routine_archive WHERE installation_id = ? AND routine_id = ? LIMIT 1`,
+      [installationId, routineId],
+    );
+    return rows[0] ? { archivedBy: rows[0].archived_by, archivedAt: rows[0].archived_at, reason: rows[0].reason } : null;
+  }
+  async clearArchived(installationId: string, routineId: string): Promise<void> {
+    await this.exec.update(`DELETE FROM routine_archive WHERE installation_id = ? AND routine_id = ?`, [installationId, routineId]);
+  }
+  async addTombstone(installationId: string, routineId: string, by: string, at: string): Promise<void> {
+    await this.exec.update(`INSERT IGNORE INTO retention_tombstone (installation_id, routine_id, purged_by, purged_at) VALUES (?, ?, ?, ?)`, [installationId, routineId, by, at]);
+  }
+  async hasTombstone(installationId: string, routineId: string): Promise<boolean> {
+    const rows = await this.exec.query<{ routine_id: string }>(`SELECT routine_id FROM retention_tombstone WHERE installation_id = ? AND routine_id = ? LIMIT 1`, [installationId, routineId]);
+    return rows.length > 0;
+  }
+
+  async saveSharedTask(installationId: string, row: SharedTaskRow): Promise<void> {
+    await this.exec.update(
+      `REPLACE INTO shared_task (installation_id, task_key, routine_id, step_id, status, confirmed_by, payload_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [installationId, row.taskKey, row.routineId, row.stepId, row.status, row.confirmedBy, JSON.stringify(row), row.updatedAt],
+    );
+  }
+  async listSharedTasks(installationId: string): Promise<SharedTaskRow[]> {
+    const rows = await this.exec.query<{ payload_json: string }>(`SELECT payload_json FROM shared_task WHERE installation_id = ?`, [installationId]);
+    return rows.map((r) => JSON.parse(r.payload_json) as SharedTaskRow);
+  }
+
+  async claimNotification(installationId: string, row: NotificationRow): Promise<{ claimed: boolean; current: NotificationRow }> {
+    const affected = await this.exec.update(
+      `INSERT IGNORE INTO notification (installation_id, dedupe_key, routine_id, recipient_id, status, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [installationId, row.dedupeKey.slice(0, 255), row.routineId, row.recipientId, row.status, JSON.stringify(row), row.createdAt, row.updatedAt],
+    );
+    if (affected === 1) return { claimed: true, current: row };
+    const rows = await this.exec.query<{ payload_json: string }>(`SELECT payload_json FROM notification WHERE installation_id = ? AND dedupe_key = ? LIMIT 1`, [installationId, row.dedupeKey.slice(0, 255)]);
+    return { claimed: false, current: rows[0] ? (JSON.parse(rows[0].payload_json) as NotificationRow) : row };
+  }
+  async listNotifications(installationId: string, recipientId: string): Promise<NotificationRow[]> {
+    const rows = await this.exec.query<{ payload_json: string }>(
+      `SELECT payload_json FROM notification WHERE installation_id = ? AND recipient_id = ? ORDER BY created_at ASC`,
+      [installationId, recipientId],
+    );
+    return rows.map((r) => JSON.parse(r.payload_json) as NotificationRow);
+  }
+  async resolveNotifications(installationId: string, routineId: string, predicate: { dedupePrefix: string }, at: string): Promise<number> {
+    const rows = await this.exec.query<{ dedupe_key: string; payload_json: string }>(
+      `SELECT dedupe_key, payload_json FROM notification WHERE installation_id = ? AND routine_id = ? AND status = 'OPEN'`,
+      [installationId, routineId],
+    );
+    let n = 0;
+    for (const r of rows) {
+      if (!r.dedupe_key.startsWith(predicate.dedupePrefix)) continue;
+      const row = { ...(JSON.parse(r.payload_json) as NotificationRow), status: 'RESOLVED' as const, updatedAt: at };
+      n += await this.exec.update(`UPDATE notification SET status = 'RESOLVED', payload_json = ?, updated_at = ? WHERE installation_id = ? AND dedupe_key = ?`, [JSON.stringify(row), at, installationId, r.dedupe_key]);
+    }
+    return n;
+  }
+
   async saveSetupDraft(installationId: string, draft: SetupDraftRow): Promise<void> {
     await this.exec.update(
       `REPLACE INTO setup_draft (installation_id, owner_actor_id, draft_id, environment, step, payload_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -891,6 +958,9 @@ export class ForgeSqlTrialStore implements TrialStore {
     const tables = [
       'response_record',
       'capture_part',
+      'shared_task',
+      'notification',
+      'routine_archive',
       'job_checkpoint',
       'audit_event',
       'effort_entry',
@@ -925,7 +995,7 @@ export class ForgeSqlTrialStore implements TrialStore {
     for (const t of tables) {
       await this.exec.update(`DELETE FROM ${t} WHERE installation_id = ?`, [installationId]);
     }
-    for (const t of ['setup_draft', 'response_record', 'capture_part', 'shared_task', 'notification', 'routine_archive']) {
+    for (const t of ['setup_draft', 'response_record', 'capture_part', 'shared_task', 'notification', 'routine_archive', 'retention_tombstone']) {
       await this.exec.update(`DELETE FROM ${t} WHERE installation_id = ?`, [installationId]);
     }
   }

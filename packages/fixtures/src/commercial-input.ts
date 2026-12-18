@@ -1161,6 +1161,7 @@ export function buildCommercialBundle(opts: BuildCommercialOptions = {}): Commer
     retentionDays: 90,
     allowWorkflowTransitions: false,
     scenarioKey: 'commercial',
+    concerns: [],
   };
 
   return { config, baseline, events, responses, periods, periodSpecs };

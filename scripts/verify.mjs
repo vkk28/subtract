@@ -6,9 +6,11 @@ const steps = [
   ['test (unit, contracts, integration)', ['test']],
   ['build + verify assets', ['run', 'build']],
   ['generate reduced manifest', ['run', 'manifest:reduced']],
-  ['manifest check + forge lint', ['run', 'manifest:lint']],
+  ['manifest check (offline schema)', ['run', 'manifest:lint']],
   ['e2e (Playwright)', ['run', 'test:e2e']],
 ];
+// Authenticated Forge validation only when explicitly requested (needs credentials and a registered app).
+if (process.argv.includes('--forge')) steps.push(['forge lint (authenticated)', ['run', 'manifest:forge-lint']]);
 
 for (const [label, args] of steps) {
   console.log(`\n=== [verify] ${label} ===`);
@@ -20,4 +22,4 @@ for (const [label, args] of steps) {
   }
 }
 
-console.log('\n=== [verify] ALL DETERMINISTIC LOCAL GATES PASSED ===');
+console.log(`\n=== [verify] ALL CREDENTIAL-FREE GATES PASSED${process.argv.includes('--forge') ? ' (including authenticated forge lint)' : '; authenticated forge lint was NOT run (use npm run verify:full)'} ===`);

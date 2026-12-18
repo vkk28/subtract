@@ -1,4 +1,4 @@
-import { getPlanningSnapshot } from './service';
+import { getPlanningSnapshot } from './snapshots';
 import type { AuditEvent, TrialState } from '@subtract/contracts';
 import { choose, compile, replay } from '@subtract/engine';
 import { makeCorrelationId, makeOpaqueId } from './errors';
@@ -181,22 +181,35 @@ export async function runOverdueRecoverySweep(
 
     // If check gate passed while ACTIVE and required responses are missing, transition to RECOVERING.
     if (head.state === 'ACTIVE' && Date.parse(trial.latestFallbackStart) <= nowMs) {
-      const responses = await deps.store.listResponses(head.installationId, head.routineId, trial.cycleKey);
+      const responses = (await deps.store.listResponses(head.installationId, head.routineId, trial.cycleKey)).filter((r) => !r.submittedAt || Date.parse(r.submittedAt) <= nowMs);
       const requiredScopes = Object.entries(trial.modeByScope)
         .filter(([, m]) => m === 'CHECK')
         .map(([s]) => s);
+      // A check counts only when the owner confirmed the whole list through the cutoff.
       const missingScopes = requiredScopes.filter((scope) => {
-        const r = responses.find((x) => x.scope === scope);
-        return !r || r.kind === 'PENDING' || r.kind === 'CANNOT_VERIFY';
+        if (trial.restoredScopes.includes(scope)) return false;
+        // The latest whole-group answer wins; a later "cannot verify" supersedes an earlier confirmation.
+        const mine = responses.filter((x) => x.scope === scope && x.confirmation !== 'ITEM_DRAFT').sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));
+        const latest = mine[mine.length - 1];
+        if (!latest || latest.kind === 'PENDING' || latest.kind === 'CANNOT_VERIFY') return true;
+        return Date.parse(latest.coveredThrough ?? '') < Date.parse(trial.periodWindow.cutoff);
       });
       if (missingScopes.length > 0) {
+        // Independent groups keep their approved instruction; only the groups that failed their gate revert.
+        const revoked = [...new Set([...trial.instructionsRevokedScopes, ...missingScopes])];
+        const allRevoked = Object.keys(trial.modeByScope).every((s) => revoked.includes(s));
         const nextTrial = {
           ...trial,
-          instructionsValid: false,
-          instructionsRevokedScopes: [...new Set([...trial.instructionsRevokedScopes, ...missingScopes])],
-          recoveryReason: `Recovery gate (${trial.latestFallbackStart}) reached without verified replies for: ${missingScopes.join(', ')}.`,
+          instructionsValid: allRevoked ? false : trial.instructionsValid,
+          instructionsRevokedScopes: revoked,
+          restoredScopes: [...new Set([...trial.restoredScopes, ...missingScopes])],
+          recoveryLog: [
+            ...trial.recoveryLog,
+            ...missingScopes.map((sc) => ({ scope: sc, fact: 'INSTRUCTION_REVOKED' as const, at: nowIso, by: 'system:scheduler', reason: `No confirmed answer by ${trial.latestFallbackStart}` })),
+          ],
+          recoveryReason: `Recovery gate (${trial.latestFallbackStart}) reached without a confirmed answer for: ${missingScopes.join(', ')}.`,
           escalated: true,
-          escalationReason: 'Fallback gate passed without verification; contact backup owner immediately.',
+          escalationReason: 'The fallback gate passed without verification; contact the backup owner immediately.',
         };
         const res = await deps.store.casUpdateHead({
           installationId: head.installationId,
@@ -215,6 +228,5 @@ export async function runOverdueRecoverySweep(
       }
     }
   }
-
   return { expired, flagged, purged: 0 };
 }

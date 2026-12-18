@@ -9,3 +9,4 @@ export * from './explain';
 export * from './impact';
 export * from './scenario';
 export * from './setup';
+export * from './connected';

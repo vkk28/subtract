@@ -475,6 +475,7 @@ export function buildHrBundle(opts: BuildHrOptions = {}): HrBundle {
     retentionDays: 90,
     allowWorkflowTransitions: false,
     scenarioKey: 'hr',
+    concerns: [],
   };
 
   const baseline: BaselineState = {

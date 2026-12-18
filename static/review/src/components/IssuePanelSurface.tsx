@@ -44,7 +44,7 @@ export function IssuePanelSurface({
       <div className="card stack">
         <div className="row row--between">
           <div className="row">
-            <img src="./icon.svg" alt="" width={20} height={20} aria-hidden="true" />
+            <img src="./subtract-logo.svg" alt="" width={20} height={20} aria-hidden="true" />
             <strong style={{ fontSize: 14 }}>SUBTRACT</strong>
             {isSample ? <span className="sample-pill">Sample</span> : null}
           </div>

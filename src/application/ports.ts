@@ -92,6 +92,11 @@ export interface RunRecord {
   replayResult: ReplayResult;
   comparison?: ComparisonResult;
   referenceSetId?: string;
+  evaluatedBy?: string;
+  /** True only when a distinct evaluator scored a complete reference for exactly the predicted periods. */
+  independent?: boolean;
+  periodProblems?: string[];
+  predictionsHidden?: boolean;
 }
 
 export interface CycleRecordRow {
@@ -118,6 +123,31 @@ export interface CasUpdateParams {
   nextControlData: TrialControlData | null;
   nextExpiresAt: string | null;
   nextDueAt: string | null;
+  updatedAt: string;
+}
+
+export interface SharedTaskRow {
+  taskKey: string;
+  routineId: string;
+  stepId: string;
+  status: 'SUGGESTED' | 'CONFIRMED' | 'DISMISSED';
+  confirmedBy: string | null;
+  /** Owner of the step in its routine (the only person who can confirm the identity). */
+  ownerActorId: string;
+  label: string;
+  updatedAt: string;
+}
+
+export interface NotificationRow {
+  dedupeKey: string;
+  routineId: string;
+  recipientId: string;
+  kind: string;
+  urgency: 'URGENT' | 'ROUTINE';
+  status: 'OPEN' | 'RESOLVED';
+  title: string;
+  dueAt: string | null;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -211,6 +241,22 @@ export interface TrialStore {
 
   saveJobCheckpoint(installationId: string, job: JobCheckpoint): Promise<void>;
   getJobCheckpoint(installationId: string, jobId: string): Promise<JobCheckpoint | null>;
+
+  /** Archive state and purge tombstones (retention, §4). */
+  setArchived(installationId: string, routineId: string, by: string, at: string, reason: string): Promise<void>;
+  getArchive(installationId: string, routineId: string): Promise<{ archivedBy: string; archivedAt: string; reason: string } | null>;
+  clearArchived(installationId: string, routineId: string): Promise<void>;
+  addTombstone(installationId: string, routineId: string, by: string, at: string): Promise<void>;
+  hasTombstone(installationId: string, routineId: string): Promise<boolean>;
+
+  /** Installation-scoped index of shared tasks across routines (§13). */
+  saveSharedTask(installationId: string, row: SharedTaskRow): Promise<void>;
+  listSharedTasks(installationId: string): Promise<SharedTaskRow[]>;
+
+  /** Deduplicated reminders keyed by occurrence, obligation, meaningful change and recipient (§14). */
+  claimNotification(installationId: string, row: NotificationRow): Promise<{ claimed: boolean; current: NotificationRow }>;
+  listNotifications(installationId: string, recipientId: string): Promise<NotificationRow[]>;
+  resolveNotifications(installationId: string, routineId: string, predicate: { dedupePrefix: string }, at: string): Promise<number>;
 
   /** Setup drafts scoped to the installation and the account that owns them (§6). */
   saveSetupDraft(installationId: string, draft: SetupDraftRow): Promise<void>;

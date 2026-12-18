@@ -510,6 +510,45 @@ export const RecoveryPolicySchema = z.object({
 });
 export type RecoveryPolicy = z.infer<typeof RecoveryPolicySchema>;
 
+/** The agreed independent test, recorded before any outcome or recommendation is shown (§9). */
+export const ValidationPlanSchema = z.object({
+  expectedPeriodKeys: z.array(OpaqueIdSchema).default([]),
+  actionTypes: z.array(OpaqueIdSchema).default([]),
+  recipients: z.array(OpaqueIdSchema).default([]),
+  evidenceRequirements: z.string().max(1000).default(''),
+  /** Periods reserved for a genuine exception; never used to tune a plan. */
+  heldOutPeriodKeys: z.array(OpaqueIdSchema).default([]),
+  /** The team's best manual redesign, recorded before the recommendation is shown. */
+  manualAlternative: z
+    .object({
+      label: z.string().min(1).max(200),
+      minutesPerOccurrence: z.array(NonNegIntSchema).max(52).default([]),
+      recordedBy: OpaqueIdSchema,
+      recordedAt: IsoInstantSchema,
+    })
+    .optional(),
+  recordedBy: OpaqueIdSchema,
+  recordedAt: IsoInstantSchema,
+});
+export type ValidationPlan = z.infer<typeof ValidationPlanSchema>;
+
+export const ConcernSchema = z.object({
+  id: OpaqueIdSchema,
+  actorId: OpaqueIdSchema,
+  scope: OpaqueIdSchema.optional(),
+  /** What decision, affected work and deadline the reporter still depends on. */
+  decision: z.string().max(300).default(''),
+  affectedWork: z.string().max(300).default(''),
+  deadline: z.string().max(60).default(''),
+  message: z.string().min(1).max(1000),
+  raisedAt: IsoInstantSchema,
+  status: z.enum(['OPEN', 'RESOLVED']).default('OPEN'),
+  resolvedBy: OpaqueIdSchema.optional(),
+  resolvedAt: IsoInstantSchema.optional(),
+  resolution: z.string().max(500).optional(),
+});
+export type Concern = z.infer<typeof ConcernSchema>;
+
 export const RoutineConfigSchema = z.object({
   schemaVersion: PosIntSchema.default(1),
   id: OpaqueIdSchema,
@@ -556,6 +595,9 @@ export const RoutineConfigSchema = z.object({
   allowWorkflowTransitions: z.boolean().default(false),
   /** Optional custom calendar of historical periods. */
   scenarioKey: z.string().optional(),
+  validationPlan: ValidationPlanSchema.optional(),
+  /** "I still use this" reports; open ones pause affected reductions until resolved (§14). */
+  concerns: z.array(ConcernSchema).default([]),
 });
 export type RoutineConfig = z.infer<typeof RoutineConfigSchema>;
 

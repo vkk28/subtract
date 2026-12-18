@@ -126,7 +126,7 @@ export function Header({
       <header className="app-header">
         <div className="app-header__inner">
           <button type="button" className="brand" onClick={() => onSelectTab('overview')}>
-            <img src="./icon.svg" alt="" width={28} height={28} aria-hidden="true" />
+            <img src="./subtract-logo.svg" alt="" width={28} height={28} aria-hidden="true" />
             <span>
               <span className="brand__title">SUBTRACT</span>
               <span className="brand__sub">

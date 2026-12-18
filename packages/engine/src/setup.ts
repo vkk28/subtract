@@ -486,5 +486,7 @@ export function buildRoutineFromSetup(raw: RoutineSetup): RoutineConfig {
     confluenceBindings: [],
     retentionDays: s.retentionDays,
     allowWorkflowTransitions: false,
+
+    concerns: [],
   };
 }

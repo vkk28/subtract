@@ -12,8 +12,10 @@ import type {
   CycleRecordRow,
   RoutineHeadRow,
   RoutineVersionRow,
+  NotificationRow,
   RunRecord,
   SetupDraftRow,
+  SharedTaskRow,
   SnapshotPayload,
   TrialStore,
 } from '../../application/ports';
@@ -42,6 +44,10 @@ interface SerializedState {
   jobs: Array<[string, JobCheckpoint]>;
   captureParts?: Array<[string, CapturePart]>;
   setupDrafts?: Array<[string, SetupDraftRow]>;
+  archives?: Array<[string, { archivedBy: string; archivedAt: string; reason: string }]>;
+  tombstones?: Array<[string, { by: string; at: string }]>;
+  sharedTasks?: Array<[string, SharedTaskRow]>;
+  notifications?: Array<[string, NotificationRow]>;
 }
 
 function clone<T>(v: T): T {
@@ -64,6 +70,10 @@ export class LocalTrialStore implements TrialStore {
   private readonly jobs = new Map<string, JobCheckpoint>();
   private readonly captureParts = new Map<string, CapturePart>();
   private readonly setupDrafts = new Map<string, SetupDraftRow>();
+  private readonly archives = new Map<string, { archivedBy: string; archivedAt: string; reason: string }>();
+  private readonly tombstones = new Map<string, { by: string; at: string }>();
+  private readonly sharedTasks = new Map<string, SharedTaskRow>();
+  private readonly notifications = new Map<string, NotificationRow>();
   private readonly migrationDriver: MigrationDriver;
   private readonly onPersist?: (json: string) => void;
   private schemaReadyOverride?: boolean;
@@ -110,6 +120,10 @@ export class LocalTrialStore implements TrialStore {
       jobs: [...this.jobs.entries()],
       captureParts: [...this.captureParts.entries()],
       setupDrafts: [...this.setupDrafts.entries()],
+      archives: [...this.archives.entries()],
+      tombstones: [...this.tombstones.entries()],
+      sharedTasks: [...this.sharedTasks.entries()],
+      notifications: [...this.notifications.entries()],
     };
     return JSON.stringify(data);
   }
@@ -147,6 +161,14 @@ export class LocalTrialStore implements TrialStore {
       for (const [k, v] of data.captureParts ?? []) this.captureParts.set(k, v);
       this.setupDrafts.clear();
       for (const [k, v] of data.setupDrafts ?? []) this.setupDrafts.set(k, v);
+      this.archives.clear();
+      this.tombstones.clear();
+      this.sharedTasks.clear();
+      this.notifications.clear();
+      for (const [k, v] of data.archives ?? []) this.archives.set(k, v);
+      for (const [k, v] of data.tombstones ?? []) this.tombstones.set(k, v);
+      for (const [k, v] of data.sharedTasks ?? []) this.sharedTasks.set(k, v);
+      for (const [k, v] of data.notifications ?? []) this.notifications.set(k, v);
     } catch {
       // ignore corrupt persisted snapshot and let sample re-seed cleanly
     }
@@ -485,6 +507,62 @@ export class LocalTrialStore implements TrialStore {
     return j ? clone(j) : null;
   }
 
+  async setArchived(installationId: string, routineId: string, by: string, at: string, reason: string): Promise<void> {
+    this.archives.set(this.k(installationId, routineId), { archivedBy: by, archivedAt: at, reason });
+    this.persist();
+  }
+  async getArchive(installationId: string, routineId: string) {
+    const a = this.archives.get(this.k(installationId, routineId));
+    return a ? clone(a) : null;
+  }
+  async clearArchived(installationId: string, routineId: string): Promise<void> {
+    this.archives.delete(this.k(installationId, routineId));
+    this.persist();
+  }
+  async addTombstone(installationId: string, routineId: string, by: string, at: string): Promise<void> {
+    this.tombstones.set(this.k(installationId, routineId), { by, at });
+    this.persist();
+  }
+  async hasTombstone(installationId: string, routineId: string): Promise<boolean> {
+    return this.tombstones.has(this.k(installationId, routineId));
+  }
+
+  async saveSharedTask(installationId: string, row: SharedTaskRow): Promise<void> {
+    this.sharedTasks.set(this.k(installationId, row.taskKey, row.routineId, row.stepId), clone(row));
+    this.persist();
+  }
+  async listSharedTasks(installationId: string): Promise<SharedTaskRow[]> {
+    const prefix = `${installationId}\u0000`;
+    return [...this.sharedTasks.entries()].filter(([k]) => k.startsWith(prefix)).map(([, v]) => clone(v));
+  }
+
+  async claimNotification(installationId: string, row: NotificationRow): Promise<{ claimed: boolean; current: NotificationRow }> {
+    const key = this.k(installationId, row.dedupeKey);
+    const cur = this.notifications.get(key);
+    if (cur) return { claimed: false, current: clone(cur) };
+    this.notifications.set(key, clone(row));
+    this.persist();
+    return { claimed: true, current: clone(row) };
+  }
+  async listNotifications(installationId: string, recipientId: string): Promise<NotificationRow[]> {
+    const prefix = `${installationId}\u0000`;
+    return [...this.notifications.entries()]
+      .filter(([k, v]) => k.startsWith(prefix) && v.recipientId === recipientId)
+      .map(([, v]) => clone(v))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+  async resolveNotifications(installationId: string, routineId: string, predicate: { dedupePrefix: string }, at: string): Promise<number> {
+    let n = 0;
+    const prefix = `${installationId}\u0000`;
+    for (const [k, v] of this.notifications.entries()) {
+      if (!k.startsWith(prefix) || v.routineId !== routineId || v.status !== 'OPEN' || !v.dedupeKey.startsWith(predicate.dedupePrefix)) continue;
+      this.notifications.set(k, { ...v, status: 'RESOLVED', updatedAt: at });
+      n++;
+    }
+    if (n) this.persist();
+    return n;
+  }
+
   async saveSetupDraft(installationId: string, draft: SetupDraftRow): Promise<void> {
     this.setupDrafts.set(this.k(installationId, draft.ownerActorId, draft.draftId), clone(draft));
     this.persist();
@@ -522,6 +600,9 @@ export class LocalTrialStore implements TrialStore {
 
   async purgeRoutine(installationId: string, routineId: string): Promise<void> {
     for (const [k, v] of [...this.captureParts.entries()]) if (k.startsWith(`${installationId}\u0000`) && v.routineId === routineId) this.captureParts.delete(k);
+    this.archives.delete(this.k(installationId, routineId));
+    for (const [k, v] of [...this.sharedTasks.entries()]) if (k.startsWith(`${installationId}\u0000`) && v.routineId === routineId) this.sharedTasks.delete(k);
+    for (const [k, v] of [...this.notifications.entries()]) if (k.startsWith(`${installationId}\u0000`) && v.routineId === routineId) this.notifications.delete(k);
     const instPrefix = `${installationId}\u0000`;
     const routPrefix = `${installationId}\u0000${routineId}\u0000`;
     this.heads.delete(this.k(installationId, routineId));
@@ -558,6 +639,10 @@ export class LocalTrialStore implements TrialStore {
       this.captureParts,
       this.actionMeta,
       this.setupDrafts,
+      this.archives,
+      this.tombstones,
+      this.sharedTasks,
+      this.notifications,
     ]) {
       for (const k of [...m.keys()]) {
         if (k.startsWith(prefix)) m.delete(k);

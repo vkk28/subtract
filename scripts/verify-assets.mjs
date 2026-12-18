@@ -29,7 +29,7 @@ for (const ref of refs) {
   }
 }
 
-for (const icon of ['icon.svg', 'agent-icon.svg']) {
+for (const icon of ['subtract-logo.svg']) {
   const p = path.join(distDir, icon);
   if (!fs.existsSync(p)) errors.push(`Missing public icon asset: ${p}`);
 }
