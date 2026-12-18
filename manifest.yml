@@ -132,6 +132,8 @@ modules:
       actionVerb: GET
       config:
         resource: review-ui
+      resolver:
+        function: subtract-resolver
       outputContext:
         entityName: CycleMode
         outputType: OBJECT

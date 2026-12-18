@@ -430,10 +430,12 @@ export function App() {
     );
   }
 
-  if (view && surface === 'automationConfig') {
+  if (surface === 'automationConfig' && (view || host?.isForge)) {
     return (
       <AutomationConfigSurface
-        view={view}
+        view={host?.isForge ? null : view}
+        isForge={Boolean(host?.isForge)}
+        savedInputs={host?.automationInputs}
         onBackToGlobal={host?.isForge ? undefined : () => setSurface('globalPage')}
       />
     );

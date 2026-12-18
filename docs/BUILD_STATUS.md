@@ -53,6 +53,7 @@
     - **Teamwork Graph:** queries used a non-existent `graphStore` wrapper and old type names. They now use the curated root fields and the `ConfluencePage` / `AtlassianUser` / `JiraWorkItem` types from the live SDL, `company_operation` operation names (`subtract_…`), and no edge `cursor` (the live API returned null for it). The page owner comes from the page node.
     - **Parallel validation start:** **Propose trial** required approval-ready evidence even for parallel validation, which is how evidence gets collected. Parallel proposals are now allowed when a plan exists.
     - **Routine titles visible to non-participants (`v2.19.0`):** `listRoutines` returned every live routine in the installation. It now returns only routines where the caller is a participant (`tests/integration/authorization.test.ts`).
+    - **Automation action configuration (`v2.20.0`–`v2.21.0`):** the action's config form never called `view.submit()`, so Automation could not save its inputs, and the action module had no `resolver`, so the form could not reach the backend. The form now lists the user's live routines and scopes, submits declared inputs on change and on `AUTOMATION_ACTION_SUBMIT`, and the module declares `resolver: subtract-resolver` (both manifests). Action handlers accept inputs at the top level or under `payload`, and log input key names only.
     - **Project-specific issue types and auto-filled fields:** staging used issue type `10001` (absent in the team-managed project) and treated `reporter` (auto-filled by Jira) as unsupported. `getCreateMeta` resolves the project's own Task type, and required fields with defaults or `reporter` no longer block creation.
 
 ## Command Log (2026-12-17)
@@ -83,6 +84,6 @@
 
 The 5-step walkthrough in `docs/TESTING.md` §3 was run live on 2026-12-18 (see §4 there), including restricted-user visibility and a linked follow-up. Still not observed live:
 - Real trial expiry after `2026-12-25 17:00 UTC` (the clock must not be altered).
-- Rovo chat with the SUBTRACT Reviewer agent, Rovo Studio MCP, a real Automation rule in `SUBTEST`, and a `SKIP` output.
+- Rovo Studio MCP, and a `SKIP` output (one-scope live routines only produce `CHECK`). Rovo chat with the SUBTRACT Reviewer agent and a real Automation rule in `SUBTEST` were verified live on 2026-12-18.
 - Run `npm ci` + `npm run verify` on Node 24 LTS before any production/Marketplace release (and upgrade `@forge/cli` when ready).
 - Run a supervised pilot (if desired) per `docs/PILOT.md` before quoting any measured outcomes.

@@ -44,6 +44,8 @@ export interface HostContext {
   issueKey?: string;
   confluencePageId?: string;
   selectedText?: string;
+  /** Saved inputs of a Jira Automation action being configured (automationConfig surface). */
+  automationInputs?: Record<string, unknown>;
   theme?: 'light' | 'dark';
   capabilities: {
     confluenceConnected: boolean;
@@ -270,6 +272,10 @@ export async function detectHostContext(): Promise<HostContext> {
           issueKey: issue?.key,
           confluencePageId: content?.id,
           selectedText: typeof ext.selectedText === 'string' ? ext.selectedText : undefined,
+          automationInputs:
+            ext.data && typeof ext.data === 'object' && (ext.data as { inputs?: unknown }).inputs && typeof (ext.data as { inputs?: unknown }).inputs === 'object'
+              ? ((ext.data as { inputs: Record<string, unknown> }).inputs)
+              : undefined,
           theme: ctx.theme?.colorMode === 'dark' ? 'dark' : 'light',
           capabilities: queryCaps,
         };
@@ -369,6 +375,44 @@ export async function openGlobalReview(reviewId: string, tab?: string): Promise<
     }
   }
   window.location.assign(`${window.location.pathname}${safeUrl}`);
+}
+
+/** Automation action inputs as declared in manifest.yml (all strings; occurrence optional). */
+export interface AutomationActionInputs {
+  reviewId: string;
+  region: string;
+  occurrence?: string;
+}
+
+/**
+ * Saves Automation action configuration. Automation keeps "Next" disabled until view.submit() is
+ * called, and rejects fields not declared as inputs, so only declared, non-empty fields are sent.
+ */
+export async function submitAutomationConfig(inputs: AutomationActionInputs): Promise<boolean> {
+  const bridge = await loadForgeBridge();
+  if (!bridge) return false;
+  const payload: Record<string, string> = { reviewId: inputs.reviewId, region: inputs.region };
+  if (inputs.occurrence) payload.occurrence = inputs.occurrence;
+  try {
+    await bridge.view.submit(payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Subscribes to Automation's native "Next" (AUTOMATION_ACTION_SUBMIT); returns an unsubscribe function. */
+export async function onAutomationSubmit(cb: () => void): Promise<() => void> {
+  const bridge = await loadForgeBridge();
+  if (!bridge) return () => {};
+  try {
+    const sub = await bridge.events.on('AUTOMATION_ACTION_SUBMIT', cb);
+    return () => {
+      void sub.unsubscribe();
+    };
+  } catch {
+    return () => {};
+  }
 }
 
 export function makeCmdId(prefix = 'cmd'): string {

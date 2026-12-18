@@ -1,25 +1,89 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReviewViewPayload } from '../../../../src/application/service.js';
 import type { AutomationModeResult } from '../../../../src/application/automation.js';
-import { callCommand } from '../bridge.js';
+import { callCommand, onAutomationSubmit, submitAutomationConfig } from '../bridge.js';
 
 interface AutomationConfigSurfaceProps {
-  view: ReviewViewPayload;
+  /** Sample view (standalone preview). In Forge the surface configures a live routine instead. */
+  view: ReviewViewPayload | null;
+  /** True inside Jira Automation's action configuration panel. */
+  isForge?: boolean;
+  /** Previously saved action inputs from the Automation rule. */
+  savedInputs?: Record<string, unknown>;
   onBackToGlobal?: () => void;
 }
 
-export function AutomationConfigSurface({ view, onBackToGlobal }: AutomationConfigSurfaceProps) {
-  const [reviewId, setReviewId] = useState(view.reviewId);
-  const [occurrence, setOccurrence] = useState(view.trial?.cycleKey ?? view.periods[view.periods.length - 1]?.localDate ?? view.now.slice(0, 10));
-  const [region, setRegion] = useState(view.config.scopes.find((s) => s.id === 'west')?.id ?? view.config.scopes[0]?.id ?? 'west');
+interface RoutineOption {
+  reviewId: string;
+  title: string;
+  environment?: string;
+}
+
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+
+export function AutomationConfigSurface({ view, isForge = false, savedInputs, onBackToGlobal }: AutomationConfigSurfaceProps) {
+  const [reviewId, setReviewId] = useState(str(savedInputs?.reviewId) || view?.reviewId || '');
+  const [occurrence, setOccurrence] = useState(
+    str(savedInputs?.occurrence) ||
+      (isForge ? '' : view?.trial?.cycleKey ?? view?.periods[view.periods.length - 1]?.localDate ?? view?.now.slice(0, 10) ?? ''),
+  );
+  const [region, setRegion] = useState(
+    str(savedInputs?.region) || view?.config.scopes.find((s) => s.id === 'west')?.id || view?.config.scopes[0]?.id || '',
+  );
+  const [routines, setRoutines] = useState<RoutineOption[]>([]);
+  const [scopes, setScopes] = useState<Array<{ id: string; label: string }>>(view?.config.scopes ?? []);
   const [result, setResult] = useState<AutomationModeResult | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const latest = useRef({ reviewId, occurrence, region });
+  latest.current = { reviewId, occurrence, region };
+
+  // Live: offer only routines the signed-in user participates in.
+  useEffect(() => {
+    if (!isForge) return;
+    void (async () => {
+      const list = await callCommand<{ routines: RoutineOption[] }>('listRoutines', { mode: 'LIVE' });
+      if (list.ok) setRoutines(list.data.routines.filter((r) => !r.environment || r.environment === 'LIVE'));
+    })();
+  }, [isForge]);
+
+  // Live: load the selected routine's scopes for the region picker.
+  useEffect(() => {
+    if (!isForge || !reviewId) return;
+    void (async () => {
+      const res = await callCommand<ReviewViewPayload>('openReview', { mode: 'LIVE', reviewId });
+      if (res.ok) {
+        setScopes(res.data.config.scopes);
+        if (!latest.current.region && res.data.config.scopes[0]) setRegion(res.data.config.scopes[0].id);
+      }
+    })();
+  }, [isForge, reviewId]);
+
+  // Live: keep Automation's form state current and handle its native "Next" button.
+  useEffect(() => {
+    if (!isForge || !reviewId || !region) return;
+    void submitAutomationConfig({ reviewId, region, occurrence: occurrence || undefined }).then((ok) =>
+      setSaved(ok ? 'Configuration staged for this rule. Use Next to save it.' : null),
+    );
+  }, [isForge, reviewId, region, occurrence]);
+
+  useEffect(() => {
+    if (!isForge) return;
+    let unsub: () => void = () => {};
+    void onAutomationSubmit(() => {
+      const cur = latest.current;
+      if (cur.reviewId && cur.region) void submitAutomationConfig({ ...cur, occurrence: cur.occurrence || undefined });
+    }).then((u) => {
+      unsub = u;
+    });
+    return () => unsub();
+  }, [isForge]);
 
   const handleTest = async () => {
     setBusy(true);
     const res = await callCommand<AutomationModeResult>('checkAutomationMode', {
       reviewId,
-      occurrence,
+      occurrence: occurrence || undefined,
       region,
     });
     if (res.ok) setResult(res.data);
@@ -46,23 +110,35 @@ export function AutomationConfigSurface({ view, onBackToGlobal }: AutomationConf
         </p>
 
         <div className="field">
-          <label htmlFor="auto-rev">Review ID</label>
-          <input id="auto-rev" className="input mono" value={reviewId} onChange={(e) => setReviewId(e.target.value)} />
+          <label htmlFor="auto-rev">Review</label>
+          {isForge ? (
+            <select id="auto-rev" className="select" value={reviewId} onChange={(e) => { setReviewId(e.target.value); setRegion(''); }}>
+              <option value="">Select a live routine…</option>
+              {routines.map((r) => (
+                <option key={r.reviewId} value={r.reviewId}>{r.title}</option>
+              ))}
+            </select>
+          ) : (
+            <input id="auto-rev" className="input mono" value={reviewId} onChange={(e) => setReviewId(e.target.value)} />
+          )}
         </div>
         <div className="field">
-          <label htmlFor="auto-occ">Occurrence date (YYYY-MM-DD)</label>
-          <input id="auto-occ" className="input num" value={occurrence} onChange={(e) => setOccurrence(e.target.value)} />
+          <label htmlFor="auto-occ">Occurrence date (YYYY-MM-DD, optional)</label>
+          <input id="auto-occ" className="input num" value={occurrence} placeholder="Any active cycle" onChange={(e) => setOccurrence(e.target.value.trim())} />
         </div>
         <div className="field">
           <label htmlFor="auto-reg">Region / scope</label>
           <select id="auto-reg" className="select" value={region} onChange={(e) => setRegion(e.target.value)}>
-            {view.config.scopes.map((s) => (
+            {scopes.length === 0 ? <option value="">—</option> : null}
+            {scopes.map((s) => (
               <option key={s.id} value={s.id}>{s.label} ({s.id})</option>
             ))}
           </select>
         </div>
 
-        <button type="button" className="btn btn--primary" onClick={handleTest} disabled={busy} data-testid="test-automation-btn">
+        {saved ? <div className="muted" role="status">{saved}</div> : null}
+
+        <button type="button" className="btn btn--primary" onClick={handleTest} disabled={busy || !reviewId || !region} data-testid="test-automation-btn">
           Test smart value output
         </button>
 
