@@ -40,3 +40,9 @@ npm run dev:sample
 ```
 
 See [docs/INSTALL.md](docs/INSTALL.md) for registering and deploying to an authorized Atlassian Forge development site.
+
+## Status
+
+- **Deployed:** `development` v2.21.0 on a Forge demo site (Jira + Confluence, 7 scopes, Runs on Atlassian eligible). Redeploy at least every 90 days from 1 Feb 2027 (Forge TTL; see INSTALL §8).
+- **Verified live (2026-12-18):** the sample flow; live Jira capture with a moved-and-reversed date retained; the Confluence phrase menu with Teamwork Graph owner confirmation; a one-cycle trial with staged tasks, 0 duplicates on repeat, a linked follow-up, and restore; Rovo chat `price_request`; a Jira Automation rule returning `FULL`/`CHECK`; and non-participant isolation. Details are in [docs/TESTING.md](docs/TESTING.md) §4.
+- **Not yet observed live:** real trial expiry, a `SKIP` output, Rovo Studio MCP, and a supervised business pilot ([docs/PILOT.md](docs/PILOT.md)).

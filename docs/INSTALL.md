@@ -130,7 +130,13 @@ Atlassian's live `forge lint` validator accepts this block with **0 errors, 0 wa
      - **Status field** and which status IDs mean blocked.
      - **Tracked date field** (e.g. `duedate` or custom Promised date — no silent fallback to similarly named fields).
      - **Scope / region field**.
+   - **Create & open routine.** The creator becomes Coordinator and owner of the default scope. The routine list shows only routines you participate in.
+   - In the live review, use **Live Jira capture → Capture Jira history** (and **Refresh capture** later). It reads the mapped fields and their changelog as you and never writes to Jira. The capture window is the weekly period that contains now.
+   - In **Rehearse**, confirm where the tracked date's edits come from (**Independent / Only during prep / Unsure**).
+   - In **Trial**, start in **parallel validation** to collect evidence (submit the scoped check reply), then propose for approval, sign, **Preview & stage** replacement tasks, and **Activate**. **Restore original work** is always available.
    - Assign **approval roles** (Coordinator, Producers per scope, Recipients, Finance close owner) and a **recovery owner / backup** with a manual fallback instruction independent of Forge scheduling.
+4. **Confluence:** select a phrase on a page → toolbar overflow (`…`) → **Price this request**. The dialog opens your most recently updated live routine (a picker appears when you have several). **Save wording reference** binds the phrase to the current page version. **Find linked pages (Teamwork Graph)** suggests linked pages, and only a page's owner can confirm or dismiss the dependency.
+5. **Rovo:** in Rovo chat, `@SUBTRACT Reviewer` can run the read-only `price_request` and `explain_gap` actions on reviews you participate in.
 
 ---
 
@@ -138,10 +144,10 @@ Atlassian's live `forge lint` validator accepts this block with **0 errors, 0 wa
 
 SUBTRACT never modifies or creates Jira Automation rules via the restricted rule management API. To automate weekly reminders:
 
-1. In Jira Project Settings → Automation, create a scheduled rule (e.g. every Friday at 12:00).
-2. Add action **Check SUBTRACT cycle mode** (`subtract-automation-mode`).
-3. Bind **Review ID**, **Occurrence date** (e.g. `{{now.jiraDate}}`), and **Region / scope** (e.g. `west` or `north`).
-4. Branch on the returned smart value `mode`:
+1. In Jira Project Settings → Automation, choose **Create flow → Create from scratch** and add a trigger (a scheduled trigger such as every Friday at 12:00, or **Manual trigger from work item** for testing).
+2. Add the action **Check SUBTRACT cycle mode** (under *Other apps*). The first time, Automation asks you to **Connect** it to SUBTRACT. The action then runs as the connected user, who must be a participant on the review.
+3. In SUBTRACT's configuration form, pick the **Review** (only your own live routines are listed), the **Region / scope**, and optionally an **Occurrence date** (`YYYY-MM-DD`; leave it empty to accept any active cycle). Use **Test smart value output** to check the result, then click **Next**. The form submits only the declared inputs (`reviewId`, `region`, `occurrence`).
+4. Use the output smart values in later steps: `{{fetchedSubtractCyclemode.mode}}`, `{{fetchedSubtractCyclemode.verified}}` and `{{fetchedSubtractCyclemode.reason}}`. A **Log action** with these values is the quickest check (verified live 2026-12-18: `FULL` when restored, `CHECK` while a verified trial was active). Branch on `mode`:
    - `SKIP` → Do not create the full regional pack task (optionally post an informational note referencing the cycle expiry).
    - `CHECK` → Skip the full pack (SUBTRACT already staged and verified the focused check task).
    - `FULL` → Create the normal full regional pack task.
@@ -152,7 +158,7 @@ SUBTRACT never modifies or creates Jira Automation rules via the restricted rule
 
 ## 7. Redacted Troubleshooting
 
-Every error response includes a stable `code`, safe message, `retryable` flag, suggested `nextAction`, and `correlationId` (`sub-...`). Server logs emit only structured metadata (`level`, `code`, `correlationId`, `mode`, truncated `tenant`) — never customer names, account notes, raw payloads, or tokens.
+Every error response includes a stable `code`, safe message, `retryable` flag, suggested `nextAction`, and `correlationId` (`sub-...`). Server logs emit only structured metadata (`level`, `code`, `correlationId`, `mode`, truncated `tenant`). For `INTERNAL_ERROR`, they also emit a scrubbed diagnostic: error name and code, HTTP status, platform trace ID, the leading SQL text of a failed statement (never bound parameters), and a message and stack with quoted literals, IDs, numbers and emails removed. Logs never contain customer names, account notes, raw payloads, or tokens. Find an entry with `forge logs -e development` and the correlation ID.
 
 | Error code | Meaning & recovery |
 |---|---|
@@ -165,3 +171,16 @@ Every error response includes a stable `code`, safe message, `retryable` flag, s
 | `WRITE_UNCERTAIN` | Jira did not confirm a create response. Click **Reconcile** (never manually create a blind duplicate — indexing can lag!). |
 | `RECOVERY_WINDOW_CLOSED` | Latest fallback start already passed. The routine stays in parallel mode; follow the manual escalation instruction. |
 | `RATE_LIMITED` | Upstream Atlassian 429 after bounded retries. Wait briefly and retry. |
+| `INTERNAL_ERROR` | Unexpected failure. Check `forge logs` for the correlation ID's scrubbed diagnostic (`errName`, `errCode`, `statement`). |
+
+### Live-site notes (found on a real tenant, 2026-12-18)
+
+- **Forge SQL:** `LIMIT ?` placeholders are rejected (`SQL_EXECUTION_ERROR`), so limits are inlined as clamped integers.
+- **Jira bulk changelog:** issues with no matching edits are omitted from `POST /rest/api/3/changelog/bulkfetch` responses; SUBTRACT treats them as verified zero-edit.
+- **Issue types:** team-managed projects have their own issue type IDs; SUBTRACT resolves the project's Task type through create metadata. Jira fills `reporter` itself.
+- **Teamwork Graph:** curated queries are root `Query` fields, operation names must look like `company_operation` (SUBTRACT uses `subtract_…`), and edge `cursor` is not requested because the live API can return null for it.
+- **Automation:** changes to an action module can take up to 20 minutes to appear in the rule builder after `forge deploy`.
+
+## 8. Keeping a Development Install Alive
+
+From **1 Feb 2027**, Forge deletes a non-production environment's functions, scheduled triggers and Custom UI after a time to live: **90 days** since the last deploy for `development`, 180 days for `staging`; `production` is unlimited. Installed sites show the app as broken until it is deployed again. Run `forge deploy --environment development` at least every 90 days (each deploy resets the clock), or promote to `production` once that is approved. See [Deployment time to live](https://developer.atlassian.com/platform/forge/deployment-time-to-live/).

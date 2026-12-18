@@ -36,11 +36,11 @@ npm run test:site
 | Optimizer | `tests/unit/engine-optimize.test.ts` | Exhaustive vs branch-and-bound equivalence across 20 seeded random configurations, 7-region scaling vs oracle, `BEST_FOUND` / `UNRESOLVED` / `INFEASIBLE` / `OPTIMAL`, deterministic lexicographic ties, `compile` validation errors |
 | HR transfer case | `tests/unit/engine-hr.test.ts` | Zero campaign/regional/Friday constants, identical shipping status vs independent ack vs manager checklist copy, shipping never proves delivery, 60 → 25 min, independent delivery confirmation → 20 min with mandatory sign-off retained |
 | Impact ledger | `tests/unit/engine-impact.test.ts` | Net time returned, increment over manual (including negative savings), `sourceKey` deduplication, `ESTIMATED` vs `MODELED` vs `OBSERVED` separation, zero-denominator `Not applicable`, withheld verified savings on incomplete evidence or missed cases |
-| Jira adapter contracts | `tests/contracts/jira-adapter.test.ts` | Safe JQL escaping, invalid project key rejection, 429 (`Retry-After`) & 5xx retries on reads, no retry on 401/403/404, **zero retry** on `createIssue` 5xx/network drop → `WRITE_UNCERTAIN`, `bulkFetchChangelogs` zero-edit vs missing distinction, ADF formatting |
+| Jira adapter contracts | `tests/contracts/jira-adapter.test.ts` | Safe JQL escaping, invalid project key rejection, 429 (`Retry-After`) & 5xx retries on reads, no retry on 401/403/404, **zero retry** on `createIssue` 5xx/network drop → `WRITE_UNCERTAIN`, `bulkFetchChangelogs`: issues omitted from the final page are verified zero-edit (live Jira behavior), absent issues on a non-final page are not classified, ADF formatting |
 | Runtime & queue | `tests/contracts/runtime-queue.test.ts` | `sanitizeConcurrencyKey` (`^[a-zA-Z0-9_-]{1,64}$`, collision-free hash suffix for ARIs), `normalizeInstallationId` (Jira + Confluence on same site share `cloudId`, distinct sites stay isolated) |
-| Confluence & Graph contracts | `tests/contracts/confluence-graph.test.ts` | Safe ADF & storage XHTML text extraction (strips scripts/styles), draft rejected, `getPageVersion` rejects wrong version, Teamwork Graph `first <= 25`, HTTP 200 GraphQL partial errors, repeated cursor stop, 403/429 mapping, project allowlist filtering |
+| Confluence & Graph contracts | `tests/contracts/confluence-graph.test.ts` | Safe ADF & storage XHTML text extraction (strips scripts/styles), draft rejected, `getPageVersion` rejects wrong version, Teamwork Graph curated root-field response shape with the owner taken from the page node, `first <= 25`, HTTP 200 GraphQL partial errors, repeated cursor stop, 403/429 mapping, project allowlist filtering by issue-key prefix |
 | Rovo, MCP & Automation | `tests/contracts/rovo-automation.test.ts` | Prompt-injection sanitization, `price_request` exact totals (490 → 1,240, +750), unauthenticated/non-participant/sample-ID rejection, cross-scope redaction, Automation action fail-safe `FULL` across every invalid state |
-| Authorization & privacy | `tests/integration/authorization.test.ts` | Spoofed `sampleActorId` ignored in live mode, sample ID forbidden in live mode, two-installation isolation, revoked Jira permission after capture, cross-region reply/subject/origin rejection, assignment-scoped projections hiding private notes |
+| Authorization & privacy | `tests/integration/authorization.test.ts` | Spoofed `sampleActorId` ignored in live mode, sample ID forbidden in live mode, two-installation isolation, live routine list shown only to participants, revoked Jira permission after capture, cross-region reply/subject/origin rejection, assignment-scoped projections hiding private notes |
 | Persistence & crash recovery | `tests/integration/persistence.test.ts` | Idempotent reapplication of 10 migrations + transient failure retries, concurrent signer race (`STALE_REVISION`), idempotent `commandId` retry, outdated `planHash` rejection, crash-after-create → `WRITE_UNCERTAIN` → indexing lag (no duplicate!) → reconcile `VERIFIED`, duplicate async jobs, obsolete version skip, overdue recovery sweep, title-confirmed purge |
 | Trial lifecycle | `tests/integration/trial-lifecycle.test.ts` | Full state machine (`DRAFT` → `PARALLEL` → `AWAITING_APPROVAL` → `STAGING` → `ACTIVE` → `EVALUATING` → `REVIEWING_OUTCOME` → `CLOSED`), activation blocked before verification, late fallback (`RECOVERY_WINDOW_CLOSED`), regional restore, lazy expiry without scheduler, config change invalidating pending approvals, no silent renewal |
 | Connected context | `tests/integration/connected-context.test.ts` | Confluence selection repeated-text disambiguation, Graph discovery (`SUGGESTED`), unconfirmed link blocks approval, **only owner** alters binding requirement, live Jira capture with date reversal preserved and denied issue marked `PARTIAL_ACCESS` |
@@ -48,9 +48,9 @@ npm run test:site
 
 ---
 
-## 3. Clean-Site Verification Recipe (Pending Authorized Tenant)
+## 3. Clean-Site Verification Recipe
 
-Do **not** mark the live path verified until executed on a clean disposable Jira business project (`ATLASSIAN_TEST_SITE`). Optional current-work sandbox seeding (dry-run preview first; never fabricates history or alters workflows):
+Do **not** mark a live path verified until it has been executed on a clean disposable Jira business project (`ATLASSIAN_TEST_SITE`). Optional current-work sandbox seeding (dry-run preview first; never fabricates history or alters workflows):
 
 ```sh
 node scripts/sandbox-seed.mjs              # prints preview only
@@ -59,19 +59,23 @@ node scripts/sandbox-seed.mjs --confirm    # requires allowlisted site + API tok
 
 ### Live checklist
 
-Status on `$ATLASSIAN_TEST_SITE` (`SUBTEST` sandbox, `development` v2.18.0, 2026-12-18) is recorded in §4 "Live interactive walkthrough". `[x]` = observed live; `[~]` = partly observed (gaps listed in §4).
+Status on `$ATLASSIAN_TEST_SITE` (`SUBTEST` sandbox, `development` v2.18.0–v2.21.0, 2026-12-18) is recorded in §4 "Live interactive walkthrough". `[x]` = observed live; `[~]` = partly observed (gaps listed in §4).
 
 1. [x] **Fresh install & sample:** Install on Jira, open SUBTRACT, verify SQL migrations complete (or **Preparing workspace** → retry works). Enter sample, confirm 45 → rejected → 60 and 85-minute alternative. Reset, reload, confirm isolation between two distinct Atlassian users.
 2. [x] **Live Jira read & reversal:** Select disposable test project, map fields (status, `duedate` or custom date, scope). Capture initial state. Move a date on one test issue, then immediately reverse it back. Refresh and inspect retrieved changelog — confirm the moved case remains in the moved set. Do not backdate records or alter the clock.
-3. [~] **Confluence & Teamwork Graph:** Open a Confluence operating brief linked to a Finance checklist. Select `"every Friday"` → **Price this request**. Verify page version, Graph-discovered owner, owner-only confirmation, and 4-Friday calendar comparison. Log in as a restricted user and verify inaccessible details remain hidden.
-4. [~] **One-cycle trial & recovery:** Run an authorized trial on scoped test work. Verify preview modal, staging of replacement tasks, and creation of one linked follow-up. Repeat the commit command and confirm zero duplicate issues. Test **Restore original work**, then verify expiry and the next cycle's `FULL` default. Record actual Jira issue keys privately in the pilot log.
-5. [~] **Rovo, MCP & Automation:** Exercise **SUBTRACT Reviewer** clarification and `price_request` (including via Rovo Studio MCP) against the same authorized review; confirm totals match the UI. Add **Check SUBTRACT cycle mode** to a test Automation rule and verify `CHECK`, `SKIP`, and expired `FULL` outputs.
+3. [x] **Confluence & Teamwork Graph:** Open a Confluence operating brief linked to a Finance checklist. Select `"every Friday"` → **Price this request**. Verify page version, Graph-discovered owner, owner-only confirmation, and 4-Friday calendar comparison. Log in as a restricted user and verify inaccessible details remain hidden.
+4. [~] **One-cycle trial & recovery** (only real expiry remains)**:** Run an authorized trial on scoped test work. Verify preview modal, staging of replacement tasks, and creation of one linked follow-up. Repeat the commit command and confirm zero duplicate issues. Test **Restore original work**, then verify expiry and the next cycle's `FULL` default. Record actual Jira issue keys privately in the pilot log.
+5. [~] **Rovo, MCP & Automation** (Rovo Studio MCP and `SKIP` remain)**:** Exercise **SUBTRACT Reviewer** clarification and `price_request` (including via Rovo Studio MCP) against the same authorized review; confirm totals match the UI. Add **Check SUBTRACT cycle mode** to a test Automation rule and verify `CHECK`, `SKIP`, and expired `FULL` outputs.
 
 ---
 
 ## 4. Recorded Verification Results
 
-### Latest local verification (`2026-12-18`, macOS arm64, Node `v26.14.0`, npm `11.21.3`, Forge CLI `16.1.0`)
+### Latest local verification (`2026-12-18`, after the live fixes up to v2.21.0)
+
+- `npm run verify` — **PASSED (exit 0)**: Vitest **16/16 files, 79/79 tests**; build + 3 relative asset refs; `forge lint` **`No issues found.`**; Playwright **7/7**. New or changed tests: `bulkFetchChangelogs` omission handling (2 tests), Teamwork Graph live response shape, and live routine listing restricted to participants.
+
+### Earlier local verification (`2026-12-18`, v2.3.0, macOS arm64, Node `v26.14.0`, npm `11.21.3`, Forge CLI `16.1.0`)
 
 - `npm run verify` — **PASSED (exit 0)**
   - `typecheck`: `tsc --noEmit` passed for root workspace and `@subtract/review-ui` (0 errors).

@@ -1,6 +1,6 @@
 # SUBTRACT — Impact & Pilot Evaluation Protocol
 
-> **Current status:** No supervised live business-team pilot has been run yet. All numbers currently shown in the application are **synthetic modeled/fixture results** from the §7 reference case. Never report synthetic figures as measured pilot outcomes.
+> **Current status:** No supervised live business-team pilot has been run yet. Sample-workspace numbers are **synthetic modeled/fixture results** from the §7 reference case. The 2026-12-18 live checks in a disposable `SUBTEST` sandbox (5 seeded tasks, one-scope routine, 100 min modeled over 4 cycles) verified behavior, not business outcomes, and recorded no effort entries. Never report synthetic or sandbox figures as measured pilot outcomes.
 
 ---
 
