@@ -51,8 +51,15 @@ export function toAdfDocument(text: string): Record<string, unknown> {
   };
 }
 
+/** Multi-value fields (components, multi-selects, labels) are normalized to a sorted "a|b" list. */
+export const MULTI_VALUE_SEPARATOR = '|';
+
 function stringifyFieldValue(val: unknown): string | null {
   if (val === null || val === undefined) return null;
+  if (Array.isArray(val)) {
+    const parts = val.map((v) => stringifyFieldValue(v)).filter((v): v is string => Boolean(v));
+    return parts.length === 0 ? null : [...new Set(parts)].sort().join(MULTI_VALUE_SEPARATOR);
+  }
   if (typeof val === 'string') return val;
   if (typeof val === 'number' || typeof val === 'boolean') return String(val);
   if (typeof val === 'object') {
@@ -156,6 +163,7 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
     fields: string[];
     nextPageToken?: string | null;
     maxResults?: number;
+    updatedAfter?: string;
   }): Promise<JiraSearchPage> {
     const clauses: string[] = [];
     if (params.explicitIssueIds && params.explicitIssueIds.length > 0) {
@@ -167,10 +175,16 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
     } else {
       throw new AppError('VALIDATION_ERROR', 'Specify at least one Jira project key or explicit issue ID.', { retryable: false });
     }
+    if (params.updatedAfter) {
+      const t = new Date(params.updatedAfter);
+      if (Number.isNaN(t.getTime())) throw new AppError('VALIDATION_ERROR', 'Invalid updatedAfter instant.', { retryable: false });
+      // JQL accepts "yyyy/MM/dd HH:mm" in the user's zone; use epoch milliseconds to avoid zone ambiguity.
+      clauses.push(`updated >= ${t.getTime()}`);
+    }
     const jql = `${clauses.join(' AND ')} ORDER BY id ASC`;
     const body: Record<string, unknown> = {
       jql,
-      fields: [...new Set(['summary', 'project', 'updated', ...params.fields])],
+      fields: [...new Set(['summary', 'project', 'updated', 'created', 'labels', ...params.fields])],
       maxResults: Math.min(params.maxResults ?? 50, 100),
     };
     if (params.nextPageToken) body.nextPageToken = params.nextPageToken;
@@ -204,7 +218,9 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
         key: String(iss.key),
         summary: stringifyFieldValue(rawFields.summary) ?? String(iss.key),
         projectKey: proj?.key ?? params.projectKeys[0] ?? '',
-        updatedAt: stringifyFieldValue(rawFields.updated) ?? undefined,
+        updatedAt: rawFields.updated ? new Date(String(rawFields.updated)).toISOString() : undefined,
+        createdAt: rawFields.created ? new Date(String(rawFields.created)).toISOString() : undefined,
+        labels: Array.isArray(rawFields.labels) ? (rawFields.labels as unknown[]).map(String) : [],
         fields: mapped,
       };
     });
@@ -395,21 +411,39 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
 
   async getWorklogs(params: { issueId: string }): Promise<JiraWorklogRecord[]> {
     const id = validateIssueIdOrKey(params.issueId);
-    const resp = await executeProductCall(
-      () => this.requestJira(route`/rest/api/3/issue/${id}/worklog`, { method: 'GET', headers: { Accept: 'application/json' } }),
-      { idempotent: true, operationName: 'getWorklogs', sleep: this.sleep },
-    );
-    const data = (await resp.json()) as {
-      worklogs?: Array<{ id: string; author?: { accountId?: string }; timeSpentSeconds?: number; started?: string; visibility?: unknown }>;
-    };
-    return (data.worklogs ?? []).map((w) => ({
-      worklogId: String(w.id),
-      issueId: id,
-      authorId: w.author?.accountId ?? 'unknown',
-      timeSpentSeconds: Number(w.timeSpentSeconds ?? 0),
-      startedAt: w.started ? new Date(w.started).toISOString() : new Date().toISOString(),
-      restricted: Boolean(w.visibility),
-    }));
+    const out: JiraWorklogRecord[] = [];
+    // Paginate explicitly; never silently cap at the first page.
+    for (let startAt = 0, guard = 0; guard < 50; guard++) {
+      const resp = await executeProductCall(
+        () =>
+          this.requestJira(route`/rest/api/3/issue/${id}/worklog?startAt=${String(startAt)}&maxResults=100`, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+          }),
+        { idempotent: true, operationName: 'getWorklogs', sleep: this.sleep },
+      );
+      const data = (await resp.json()) as {
+        startAt?: number;
+        maxResults?: number;
+        total?: number;
+        worklogs?: Array<{ id: string; author?: { accountId?: string }; timeSpentSeconds?: number; started?: string; visibility?: unknown }>;
+      };
+      const page = data.worklogs ?? [];
+      for (const w of page) {
+        out.push({
+          worklogId: String(w.id),
+          issueId: id,
+          authorId: w.author?.accountId ?? 'unknown',
+          timeSpentSeconds: Number(w.timeSpentSeconds ?? 0),
+          startedAt: w.started ? new Date(w.started).toISOString() : new Date(0).toISOString(),
+          restricted: Boolean(w.visibility),
+        });
+      }
+      const total = Number(data.total ?? out.length);
+      startAt += page.length;
+      if (page.length === 0 || startAt >= total) break;
+    }
+    return out;
   }
 
   async getCreateMeta(params: { projectKey: string; issueTypeId: string }): Promise<JiraCreateMeta> {

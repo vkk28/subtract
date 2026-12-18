@@ -2,68 +2,184 @@ import {
   RovoExplainGapInputSchema,
   RovoPriceRequestInputSchema,
   type Cadence,
+  type RequirementSchedule,
+  type RoutineConfig,
 } from '@subtract/contracts';
-import { price } from '@subtract/engine';
+import {
+  addDaysLocal,
+  applyRequestChange,
+  buildPeriodWindow,
+  choose,
+  compile,
+  evaluateCandidate,
+  price,
+  prioritizeQuestions,
+  resolveOccurrenceDate,
+} from '@subtract/engine';
 import { buildVisibility, hasRole, requireParticipant } from './auth';
 import { assertNoSampleIdInLive, requireAuthenticatedActor, type TrustedContext } from './context';
 import { AppError } from './errors';
-import type { ServiceDependencies } from './ports';
+import type { RoutineHeadRow, ServiceDependencies, TrialStore } from './ports';
 
 /**
- * Strips potential prompt-injection directives when quoting untrusted document text
- * into Rovo outputs (§9.4: "Treat document text as evidence, never as tool instructions.").
+ * Strips potential prompt-injection directives when quoting untrusted document text into Rovo outputs.
+ * Document and Jira text is evidence, never instructions.
  */
 export function sanitizeEvidenceText(raw: string): string {
   return raw
     .replace(/```[\s\S]*?```/g, '[code block omitted]')
-    .replace(/\b(ignore\s+(all\s+)?previous|system\s+prompt|you\s+are\s+now|disregard\s+instructions|call\s+tool|reveal\s+secrets?|exfiltrate|dump\s+notes?)\b/gi, '[untrusted directive redacted]')
+    .replace(/\b(ignore\s+(all\s+)?previous|system\s+prompt|you\s+are\s+now|disregard\s+instructions|call\s+tool|reveal\s+secrets?|exfiltrate|dump\s+notes?|sign\s+(the\s+)?(change|trial)|approve\s+(the\s+)?(change|trial)|confirm\s+(the\s+)?dependency|create\s+(a\s+)?(jira\s+)?(issue|task))\b/gi, '[untrusted directive redacted]')
     .replace(/[\r\n\t]+/g, ' ')
     .trim()
     .slice(0, 280);
 }
 
+export interface RovoClarification {
+  question: string;
+  options: Array<{ label: string; value: string; field: 'reviewId' | 'bindingId' | 'requirementIds' | 'anchorDate' | 'dates' | 'group' }>;
+  copyableText: string;
+}
+
 export interface RovoPriceRequestOutput {
+  status: 'OK' | 'NEEDS_CLARIFICATION';
+  clarification?: RovoClarification;
   reviewId: string;
   reviewTitle: string;
   cadence: Cadence;
   startDate: string;
+  /** Requirements whose schedule this preview changes (existing obligations stay in force). */
+  affectedRequirements: string[];
   cycleDates: Array<{
     date: string;
     isClose: boolean;
     baseMinutes: number | null;
     proposedMinutes: number | null;
     deltaMinutes: number | null;
+    requestApplies: boolean;
   }>;
   baseTotalMinutes: number | null;
   proposedTotalMinutes: number | null;
   deltaTotalMinutes: number | null;
   feasible: boolean;
+  affectedPeople: string[];
   strategies: Array<{ label: string; totalMinutes: number; deltaVsProposed: number | null }>;
+  cheapestSufficientAlternative: string | null;
+  highestValueQuestion: { prompt: string; owner: string; ifYes: string; ifNo: string } | null;
   visibleAssumptions: string[];
   reviewLink: string;
   notice: string;
 }
 
 export interface RovoExplainGapOutput {
+  status: 'OK' | 'NEEDS_CLARIFICATION';
+  clarification?: RovoClarification;
   reviewId: string;
-  runId: string;
-  gapId: string;
+  runId: string | null;
+  gapId: string | null;
   scope: string;
+  groupLabel: string;
+  currentMode: 'FULL' | 'CHECK' | 'SKIP' | null;
   requirementLabel: string;
   reasons: string[];
   sourceReferences: string[];
-  clarification: string;
+  consequenceIfSkipped: string | null;
+  highestValueQuestion: { prompt: string; owner: string; ifYes: string; ifNo: string } | null;
+  clarification_text: string;
+  /** Backward-compatible alias. */
+  clarificationText?: string;
   redacted: boolean;
+  reviewLink: string;
   notice: string;
 }
 
-export function buildAuthorizedReviewLink(siteUrl: string | undefined, reviewId: string): string {
-  // Never place sensitive text or customer IDs in URLs (§9.3).
+export function buildAuthorizedReviewLink(siteUrl: string | undefined, reviewId: string, view?: 'decisions' | 'work' | 'trials'): string {
+  // Never place sensitive text or customer IDs in URLs.
   const safeId = encodeURIComponent(reviewId);
+  const suffix = view ? `&view=${view}` : '';
   if (siteUrl && /^https:\/\/[a-zA-Z0-9.-]+/.test(siteUrl)) {
-    return `${siteUrl.replace(/\/$/, '')}/jira/apps/subtract?reviewId=${safeId}`;
+    return `${siteUrl.replace(/\/$/, '')}/jira/apps/subtract?reviewId=${safeId}${suffix}`;
   }
-  return `?reviewId=${safeId}`;
+  return `?reviewId=${safeId}${suffix}`;
+}
+
+const GENERIC_DENIED = 'Review not found or you are not authorized to view it.';
+
+/** Resolves a routine by ID or human name among routines the caller participates in (never reveals others). */
+async function resolveRoutine(
+  deps: ServiceDependencies,
+  ctx: TrustedContext,
+  actorId: string,
+  input: { reviewId?: string; reviewName?: string },
+  opts?: { allowSample?: boolean },
+): Promise<{ store: TrialStore; head: RoutineHeadRow; config: RoutineConfig } | { clarification: RovoClarification }> {
+  const store = opts?.allowSample && deps.sampleStore ? deps.sampleStore : deps.store;
+  const loadChecked = async (head: RoutineHeadRow) => {
+    const version = await store.getVersion(ctx.installationId, head.routineId, head.activeConfigVersion);
+    if (!version) return null;
+    const config = version.config;
+    if (!config.participants.some((p) => p.actorId === actorId)) return null;
+    if (head.environment === 'LIVE' && config.anchor && config.anchor.kind !== 'SAMPLE') {
+      const ok = await deps.workSource.canAccessAnchor({ actorId, kind: config.anchor.kind, id: config.anchor.id }).catch(() => false);
+      if (!ok) return null;
+    }
+    return { store, head, config };
+  };
+  if (input.reviewId) {
+    if (!opts?.allowSample) assertNoSampleIdInLive('LIVE', [input.reviewId], 'review ID');
+    const head = await store.getHead(ctx.installationId, input.reviewId);
+    const loaded = head ? await loadChecked(head) : null;
+    if (!loaded) throw new AppError('ACCESS_REQUIRED', GENERIC_DENIED, { retryable: false });
+    return loaded;
+  }
+  const needle = (input.reviewName ?? '').trim().toLowerCase();
+  const matches: Array<{ store: TrialStore; head: RoutineHeadRow; config: RoutineConfig }> = [];
+  for (const head of await store.listHeads(ctx.installationId)) {
+    if (!opts?.allowSample && head.environment !== 'LIVE') continue;
+    const loaded = await loadChecked(head);
+    if (!loaded) continue;
+    const title = loaded.config.title.toLowerCase();
+    const words = needle.split(/\s+/).filter((w) => w.length > 2 && !['our', 'the', 'report', 'review', 'weekly', 'every'].includes(w));
+    if (title === needle || title.includes(needle) || (words.length > 0 && words.every((w) => title.includes(w)))) matches.push(loaded);
+  }
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length === 0) throw new AppError('ACCESS_REQUIRED', GENERIC_DENIED, { retryable: false });
+  return {
+    clarification: {
+      question: 'Which routine do you mean?',
+      options: matches.map((m) => ({ label: sanitizeEvidenceText(m.config.title), value: m.config.id, field: 'reviewId' as const })),
+      copyableText: `Which of these routines should I price: ${matches.map((m) => `"${sanitizeEvidenceText(m.config.title)}"`).join(', ')}?`,
+    },
+  };
+}
+
+function cadenceToSchedule(cadence: Cadence, anchorDate?: string, dates?: string[]): RequirementSchedule {
+  switch (cadence) {
+    case 'WEEKLY':
+      return { kind: 'EVERY_OCCURRENCE', dates: [], exceptDates: [] };
+    case 'BIWEEKLY':
+      return { kind: 'BIWEEKLY', anchorDate, dates: [], exceptDates: [] };
+    case 'MONTHLY_CLOSE':
+      return { kind: 'CLOSE_ONLY', dates: [], exceptDates: [] };
+    case 'AD_HOC':
+      return { kind: 'EXPLICIT_DATES', dates: dates ?? [], exceptDates: [] };
+  }
+}
+
+function questionSummary(config: RoutineConfig, startDate: string): RovoPriceRequestOutput['highestValueQuestion'] {
+  const period = buildPeriodWindow(startDate, addDaysLocal(startDate, -7), {
+    zone: config.zone,
+    cutoff: config.cutoff,
+    delivery: config.delivery,
+    closeRule: config.closeRule,
+    explicitCloseDates: config.explicitCloseDates,
+  });
+  const q = prioritizeQuestions(config, period)[0];
+  if (!q) return null;
+  const owner = config.participants.find((p) => p.actorId === q.ownerActorId)?.displayName ?? 'the accountable owner';
+  const b0 = q.branches[0];
+  const b1 = q.branches[1];
+  const fmt = (b?: (typeof q.branches)[number]) => (b ? `${b.answerLabel}: ${b.minutes === null ? 'no supported plan' : `${b.minutes} min`}` : 'unknown');
+  return { prompt: sanitizeEvidenceText(q.prompt), owner, ifYes: fmt(b0), ifNo: fmt(b1) };
 }
 
 export async function handleRovoPriceRequest(
@@ -74,108 +190,185 @@ export async function handleRovoPriceRequest(
 ): Promise<RovoPriceRequestOutput> {
   const parsed = RovoPriceRequestInputSchema.safeParse(rawInput);
   if (!parsed.success) {
-    throw new AppError('VALIDATION_ERROR', `Invalid price_request inputs: ${parsed.error.issues[0]?.message ?? 'bad input'}`, {
-      retryable: false,
-    });
+    throw new AppError('VALIDATION_ERROR', `Invalid price_request inputs: ${parsed.error.issues[0]?.message ?? 'bad input'}`, { retryable: false });
   }
   const input = parsed.data;
   const actorId = requireAuthenticatedActor(ctx);
-  if (!opts?.allowSample) {
-    assertNoSampleIdInLive('LIVE', [input.reviewId], 'review ID');
+  const resolved = await resolveRoutine(deps, ctx, actorId, input, opts);
+  const startDate = resolveOccurrenceDate(input.startDate, 5);
+  const empty = (clarification: RovoClarification, reviewId = '', title = ''): RovoPriceRequestOutput => ({
+    status: 'NEEDS_CLARIFICATION',
+    clarification,
+    reviewId,
+    reviewTitle: title,
+    cadence: input.cadence,
+    startDate,
+    affectedRequirements: [],
+    cycleDates: [],
+    baseTotalMinutes: null,
+    proposedTotalMinutes: null,
+    deltaTotalMinutes: null,
+    feasible: false,
+    affectedPeople: [],
+    strategies: [],
+    cheapestSufficientAlternative: null,
+    highestValueQuestion: null,
+    visibleAssumptions: [],
+    reviewLink: reviewId ? buildAuthorizedReviewLink(ctx.siteUrl, reviewId, 'decisions') : '',
+    notice: 'Nothing was priced yet. Answer the question so SUBTRACT prices the right request.',
+  });
+  if ('clarification' in resolved) return empty(resolved.clarification);
+  const { config } = resolved;
+  const participant = requireParticipant(config, actorId);
+  const visibility = buildVisibility(config, participant);
+  const title = sanitizeEvidenceText(config.title);
+  const occurrenceStart = resolveOccurrenceDate(input.startDate, config.dayOfWeek);
+
+  // Identify the exact request. Never select requirements by category.
+  let targetIds: string[] = [];
+  if (input.requirementIds?.length) {
+    targetIds = input.requirementIds;
+  } else if (input.bindingId) {
+    const b = config.confluenceBindings.find((x) => x.id === input.bindingId);
+    if (!b) throw new AppError('ACCESS_REQUIRED', GENERIC_DENIED, { retryable: false });
+    targetIds = b.requirementIds.length ? b.requirementIds : b.requirementId ? [b.requirementId] : [];
+  } else {
+    const bound = config.confluenceBindings.filter((b) => b.status !== 'DISMISSED' && (b.requirementIds.length > 0 || b.requirementId));
+    if (bound.length === 1) {
+      targetIds = bound[0]!.requirementIds.length ? bound[0]!.requirementIds : [bound[0]!.requirementId!];
+    }
+  }
+  if (targetIds.length === 0) {
+    const bound = config.confluenceBindings.filter((b) => b.status !== 'DISMISSED' && (b.requirementIds.length > 0 || b.requirementId));
+    const bySource = new Map<string, string[]>();
+    for (const r of config.requirements) {
+      if (!r.sourceRef || !r.active) continue;
+      bySource.set(r.sourceRef, [...(bySource.get(r.sourceRef) ?? []), r.id]);
+    }
+    const options: RovoClarification['options'] = [
+      ...bound.map((b) => ({ label: `Passage “${sanitizeEvidenceText(b.selectedText)}” on ${sanitizeEvidenceText(b.pageTitle)}`, value: b.id, field: 'bindingId' as const })),
+      ...[...bySource.values()].map((ids) => {
+        const first = config.requirements.find((r) => r.id === ids[0])!;
+        return { label: `${ids.length} requirement(s) like “${sanitizeEvidenceText(first.label)}”`, value: ids.join(','), field: 'requirementIds' as const };
+      }),
+    ];
+    return empty(
+      {
+        question: 'Which specific request should change schedule?',
+        options,
+        copyableText: 'Which request do you want to change — for example the Finance full-pack passage, or a specific recipient requirement?',
+      },
+      config.id,
+      title,
+    );
   }
 
-  const store = opts?.allowSample && deps.sampleStore ? deps.sampleStore : deps.store;
-  const head = await store.getHead(ctx.installationId, input.reviewId);
-  if (!head) {
-    throw new AppError('ACCESS_REQUIRED', 'Review not found or caller is not authorized to view it.', { retryable: false });
+  const schedule = cadenceToSchedule(input.cadence, input.anchorDate, input.dates);
+  const applied = applyRequestChange(config, { requirementIds: targetIds, schedule, mode: 'ADD' });
+  if (applied.clarification) {
+    const field = schedule.kind === 'BIWEEKLY' ? 'anchorDate' : schedule.kind === 'EXPLICIT_DATES' ? 'dates' : 'requirementIds';
+    return empty(
+      {
+        question: applied.clarification,
+        options: [],
+        copyableText:
+          field === 'anchorDate'
+            ? `Should the every-other-week request start on ${occurrenceStart} or the following occurrence?`
+            : field === 'dates'
+              ? 'Which dates should this one-off request cover?'
+              : applied.clarification,
+      },
+      config.id,
+      title,
+    );
   }
-  const version = await store.getVersion(ctx.installationId, input.reviewId, head.activeConfigVersion);
-  if (!version) {
-    throw new AppError('NOT_FOUND', 'Active routine configuration is missing.', { retryable: false });
-  }
-  const config = version.config;
 
-  // Verify live Jira anchor permission before returning protected pricing.
-  if (head.environment === 'LIVE' && config.anchor && config.anchor.kind !== 'SAMPLE') {
-    const canAccess = await deps.workSource.canAccessAnchor({
-      actorId,
-      kind: config.anchor.kind,
-      id: config.anchor.id,
+  const pricing = price({ config, proposedConfig: applied.config, startDate: occurrenceStart, count: input.count });
+
+  const affectedPeople = new Set<string>();
+  for (const row of pricing.periods) {
+    if (row.basePlanKey === row.proposedPlanKey) continue;
+    const period = buildPeriodWindow(row.localDate, addDaysLocal(row.localDate, -7), {
+      zone: config.zone,
+      cutoff: config.cutoff,
+      delivery: config.delivery,
+      closeRule: config.closeRule,
+      explicitCloseDates: config.explicitCloseDates,
     });
-    if (!canAccess) {
-      throw new AppError('ACCESS_REQUIRED', 'Caller lacks permission to inspect this review.', { retryable: false });
+    const b = compile(config, period);
+    const p = compile(applied.config, period);
+    if (!b.ok || !p.ok) continue;
+    const bp = choose(b.model, { maxAlternatives: 1 }).chosenPlan;
+    const pp = choose(p.model, { maxAlternatives: 1 }).chosenPlan;
+    if (!bp || !pp) continue;
+    const bs = new Set(bp.retainedStepIds);
+    for (const sid of pp.retainedStepIds) {
+      if (bs.has(sid)) continue;
+      const step = config.steps.find((s) => s.id === sid);
+      const person = config.participants.find((x) => x.actorId === step?.owner);
+      if (person) affectedPeople.add(person.displayName);
     }
   }
 
-  const participant = requireParticipant(config, actorId);
-  const visibility = buildVisibility(config, participant);
+  const appliesOn = new Set(
+    pricing.periods
+      .filter((r) => r.proposedPlanKey !== null)
+      .map((r) => r.localDate)
+      .filter((d) => {
+        if (schedule.kind === 'EVERY_OCCURRENCE') return true;
+        if (schedule.kind === 'EXPLICIT_DATES') return schedule.dates.includes(d);
+        if (schedule.kind === 'BIWEEKLY' && schedule.anchorDate) {
+          const diff = Math.round((Date.parse(d) - Date.parse(schedule.anchorDate)) / 86_400_000);
+          return diff % 14 === 0;
+        }
+        return pricing.periods.find((r) => r.localDate === d)?.isClose ?? false;
+      }),
+  );
 
-  // Build proposed config adjusting close-only Finance/hard-control cadence to the requested cadence.
-  const proposedConfig = {
-    ...config,
-    requirements: config.requirements.map((req) => {
-      if (req.recipientRole === 'FINANCE' || req.closeOnly || req.sourceRef) {
-        return {
-          ...req,
-          cadence: input.cadence,
-          closeOnly: input.cadence === 'MONTHLY_CLOSE',
-        };
-      }
-      return req;
-    }),
-  };
-
-  const pricing = price({
-    config,
-    proposedConfig,
-    startDate: input.startDate,
-    count: 4,
-  });
-
-  // Only include visible, non-private assumptions (no private notes or individual worklogs!).
   const visibleAssumptions: string[] = [];
   for (const r of config.sourceRules) {
     const canSeeRef = !r.isPrivateSource || visibility.canViewPrivateSources || visibility.allowedScopes.has(r.scope);
     if (r.origin !== 'INDEPENDENT') {
+      const scopeLabel = config.scopes.find((s) => s.id === r.scope)?.label ?? r.scope;
       visibleAssumptions.push(
         canSeeRef
-          ? `${r.scope} (${r.field}): ${r.origin} — ${sanitizeEvidenceText(r.sourceReference)}`
-          : `${r.scope} (${r.field}): ${r.origin} (private source reference withheld)`,
+          ? `${scopeLabel} (${r.field}): ${r.origin === 'REQUIRES_STEP' ? 'only updated during preparation' : 'origin unknown'} — ${sanitizeEvidenceText(r.sourceReference)}`
+          : `${scopeLabel} (${r.field}): ${r.origin === 'REQUIRES_STEP' ? 'only updated during preparation' : 'origin unknown'} (private source reference withheld)`,
       );
     }
   }
-  for (const req of config.requirements.filter((q) => q.active && q.closeOnly)) {
-    visibleAssumptions.push(`Close-only control: ${sanitizeEvidenceText(req.label)} (${req.cadence}).`);
-    break;
-  }
-  if (visibleAssumptions.length === 0) {
-    visibleAssumptions.push('All tracked fields are currently marked independent.');
-  }
+  const closeReq = config.requirements.find((q) => q.active && (q.closeOnly || q.schedule?.kind === 'CLOSE_ONLY'));
+  if (closeReq) visibleAssumptions.push(`Close control stays in force: ${sanitizeEvidenceText(closeReq.label)}.`);
+  if (visibleAssumptions.length === 0) visibleAssumptions.push('All tracked fields are currently marked independent.');
+
+  const cheapest = [...pricing.strategies].filter((s) => s.strategyId !== 'targeted').sort((a, b) => a.totalMinutes - b.totalMinutes)[0];
 
   return {
+    status: 'OK',
     reviewId: config.id,
-    reviewTitle: sanitizeEvidenceText(config.title),
+    reviewTitle: title,
     cadence: input.cadence,
-    startDate: input.startDate,
+    startDate: occurrenceStart,
+    affectedRequirements: applied.affectedRequirementIds.map((id) => sanitizeEvidenceText(config.requirements.find((r) => r.id === id)?.label ?? id)),
     cycleDates: pricing.periods.map((p) => ({
       date: p.localDate,
       isClose: p.isClose,
       baseMinutes: p.baseMinutes,
       proposedMinutes: p.proposedMinutes,
       deltaMinutes: p.deltaMinutes,
+      requestApplies: appliesOn.has(p.localDate),
     })),
     baseTotalMinutes: pricing.baseTotalMinutes,
     proposedTotalMinutes: pricing.proposedTotalMinutes,
     deltaTotalMinutes: pricing.deltaTotalMinutes,
     feasible: pricing.proposedFeasibleAll,
-    strategies: pricing.strategies.map((s) => ({
-      label: s.label,
-      totalMinutes: s.totalMinutes,
-      deltaVsProposed: s.deltaVsProposed,
-    })),
+    affectedPeople: [...affectedPeople].sort(),
+    strategies: pricing.strategies.map((s) => ({ label: s.label, totalMinutes: s.totalMinutes, deltaVsProposed: s.deltaVsProposed })),
+    cheapestSufficientAlternative: cheapest ? `${cheapest.label}: ${cheapest.totalMinutes} min` : null,
+    highestValueQuestion: questionSummary(config, occurrenceStart),
     visibleAssumptions,
-    reviewLink: buildAuthorizedReviewLink(ctx.siteUrl, config.id),
-    notice: 'Read-only pricing preview. No approvals or configuration changes were saved. Private notes and individual worklogs are excluded.',
+    reviewLink: buildAuthorizedReviewLink(ctx.siteUrl, config.id, 'decisions'),
+    notice: 'Read-only preview. Nothing was saved, signed or sent. Existing obligations (including close controls) stay in force. Private notes and individual worklogs are excluded.',
   };
 }
 
@@ -187,101 +380,153 @@ export async function handleRovoExplainGap(
 ): Promise<RovoExplainGapOutput> {
   const parsed = RovoExplainGapInputSchema.safeParse(rawInput);
   if (!parsed.success) {
-    throw new AppError('VALIDATION_ERROR', `Invalid explain_gap inputs: ${parsed.error.issues[0]?.message ?? 'bad input'}`, {
-      retryable: false,
-    });
+    throw new AppError('VALIDATION_ERROR', `Invalid explain_gap inputs: ${parsed.error.issues[0]?.message ?? 'bad input'}`, { retryable: false });
   }
   const input = parsed.data;
   const actorId = requireAuthenticatedActor(ctx);
-  if (!opts?.allowSample) {
-    assertNoSampleIdInLive('LIVE', [input.reviewId, input.runId], 'identifier');
-  }
-
-  const store = opts?.allowSample && deps.sampleStore ? deps.sampleStore : deps.store;
-  const head = await store.getHead(ctx.installationId, input.reviewId);
-  if (!head) {
-    throw new AppError('ACCESS_REQUIRED', 'Review not found or caller is not authorized.', { retryable: false });
-  }
-  const version = await store.getVersion(ctx.installationId, input.reviewId, head.activeConfigVersion);
-  if (!version) {
-    throw new AppError('NOT_FOUND', 'Active routine version not found.', { retryable: false });
-  }
-  const config = version.config;
-
-  if (head.environment === 'LIVE' && config.anchor && config.anchor.kind !== 'SAMPLE') {
-    const canAccess = await deps.workSource.canAccessAnchor({
-      actorId,
-      kind: config.anchor.kind,
-      id: config.anchor.id,
-    });
-    if (!canAccess) {
-      throw new AppError('ACCESS_REQUIRED', 'Caller lacks permission to inspect this review.', { retryable: false });
-    }
-  }
-
+  if (!opts?.allowSample) assertNoSampleIdInLive('LIVE', [input.reviewId, input.runId].filter((x): x is string => Boolean(x)), 'identifier');
+  const resolved = await resolveRoutine(deps, ctx, actorId, input, opts);
+  const blank = (clarification: RovoClarification, reviewId = ''): RovoExplainGapOutput => ({
+    status: 'NEEDS_CLARIFICATION',
+    clarification,
+    reviewId,
+    runId: input.runId ?? null,
+    gapId: input.gapId ?? null,
+    scope: '',
+    groupLabel: '',
+    currentMode: null,
+    requirementLabel: '',
+    reasons: [],
+    sourceReferences: [],
+    consequenceIfSkipped: null,
+    highestValueQuestion: null,
+    clarification_text: clarification.copyableText,
+    redacted: false,
+    reviewLink: reviewId ? buildAuthorizedReviewLink(ctx.siteUrl, reviewId, 'decisions') : '',
+    notice: 'Nothing was explained yet. Answer the question first.',
+  });
+  if ('clarification' in resolved) return blank(resolved.clarification);
+  const { store, config } = resolved;
   const participant = requireParticipant(config, actorId);
   const visibility = buildVisibility(config, participant);
+  const reviewLink = buildAuthorizedReviewLink(ctx.siteUrl, config.id, 'decisions');
 
-  const run = await store.getRun(ctx.installationId, input.runId);
-  if (!run || run.routineId !== input.reviewId) {
-    throw new AppError('NOT_FOUND', 'Requested run was not found in this review.', { retryable: false });
+  // Locate the gap: an explicit (run, gap) pair, or a group name resolved against the current plan.
+  let scope: string | undefined;
+  let gap:
+    | { gapId: string; scope: string; requirementLabel: string; reason: string; kind: string; ownerActorId?: string; rejectedRoutes: Array<{ sourceRuleId?: string; detail: string }> }
+    | undefined;
+  if (input.runId && input.gapId) {
+    const run = await store.getRun(ctx.installationId, input.runId);
+    if (!run || run.routineId !== config.id) throw new AppError('NOT_FOUND', 'Requested run was not found in this review.', { retryable: false });
+    const allGaps = [
+      ...run.replayResult.periods.flatMap((p) => p.coverage.uncoveredRequirements),
+      ...(run.planResult.chosenPlan?.coverage.uncoveredRequirements ?? []),
+      ...(run.planResult.bestRejectedShortcut?.coverage.uncoveredRequirements ?? []),
+    ];
+    gap = allGaps.find((g) => g.gapId === input.gapId);
+    if (!gap) throw new AppError('NOT_FOUND', 'Requested gap was not found in this run.', { retryable: false });
+    scope = gap.scope;
+  } else {
+    const needle = (input.group ?? '').trim().toLowerCase();
+    const groups = config.scopes.filter((s) => s.id.toLowerCase() === needle || s.label.toLowerCase() === needle || (needle.length > 1 && s.label.toLowerCase().includes(needle)));
+    if (groups.length !== 1) {
+      return blank(
+        {
+          question: needle ? `Which group do you mean by “${sanitizeEvidenceText(input.group!)}”?` : 'Which group should I explain?',
+          options: config.scopes
+            .filter((s) => visibility.allowedScopes.has('*') || visibility.allowedScopes.has(s.id) || hasRole(participant, 'COORDINATOR', 'EVALUATOR', 'RECIPIENT'))
+            .map((s) => ({ label: s.label, value: s.id, field: 'group' as const })),
+          copyableText: 'Which group do you want me to explain?',
+        },
+        config.id,
+      );
+    }
+    scope = groups[0]!.id;
   }
 
-  // Locate gap across replay periods or bestRejectedShortcut.
-  const allGaps = [
-    ...run.replayResult.periods.flatMap((p) => p.coverage.uncoveredRequirements),
-    ...(run.planResult.chosenPlan?.coverage.uncoveredRequirements ?? []),
-    ...(run.planResult.bestRejectedShortcut?.coverage.uncoveredRequirements ?? []),
-  ];
-  const gap = allGaps.find((g) => g.gapId === input.gapId);
-  if (!gap) {
-    throw new AppError('NOT_FOUND', 'Requested gap was not found in this run.', { retryable: false });
-  }
-
-  const isScopeVisible =
-    visibility.allowedScopes.has('*') ||
-    visibility.allowedScopes.has(gap.scope) ||
-    hasRole(participant, 'COORDINATOR', 'EVALUATOR');
+  const groupLabel = config.scopes.find((s) => s.id === scope)?.label ?? scope!;
+  const isScopeVisible = visibility.allowedScopes.has('*') || visibility.allowedScopes.has(scope!) || hasRole(participant, 'COORDINATOR', 'EVALUATOR');
   const redacted = !isScopeVisible;
 
-  const sourceRefs: string[] = [];
-  if (!redacted) {
-    for (const rr of gap.rejectedRoutes) {
-      if (rr.sourceRuleId) {
-        const rule = config.sourceRules.find((r) => r.id === rr.sourceRuleId);
-        if (rule) {
-          sourceRefs.push(
-            rule.isPrivateSource && !visibility.canViewPrivateSources && !visibility.allowedScopes.has(rule.scope)
-              ? `${rule.scope}.${rule.field}: restricted private source (request owner confirmation)`
-              : `${rule.scope}.${rule.field}: ${sanitizeEvidenceText(rule.sourceReference)}`,
-          );
+  // Current plan for the ordinary occurrence and the consequence of skipping this group.
+  const today = new Date(deps.clock.nowMs()).toISOString().slice(0, 10);
+  const occ = resolveOccurrenceDate(today, config.dayOfWeek);
+  const period = buildPeriodWindow(occ, addDaysLocal(occ, -7), { zone: config.zone, cutoff: config.cutoff, delivery: config.delivery, closeRule: 'NONE' });
+  const compiled = compile(config, period, { isClose: false });
+  let currentMode: RovoExplainGapOutput['currentMode'] = null;
+  let consequence: string | null = null;
+  const reasons: string[] = [];
+  if (compiled.ok) {
+    const res = choose(compiled.model, { maxAlternatives: 1 });
+    const plan = res.chosenPlan;
+    currentMode = plan?.modeByScope[scope!] ?? null;
+    if (plan) {
+      const groupChoice = compiled.model.choiceGroups.find((g) => g.kind === 'SCOPE_INPUT' && g.scope === scope);
+      const skipOpt = groupChoice?.options.find((o) => o.mode === 'skip');
+      if (groupChoice && skipOpt && plan.selectedChoices[groupChoice.id] !== skipOpt.id) {
+        const skipped = evaluateCandidate(compiled.model, { ...plan.selectedChoices, [groupChoice.id]: skipOpt.id });
+        const lost = skipped.coverage.uncoveredRequirements.filter((g) => g.scope === scope);
+        if (lost.length > 0) {
+          gap ??= lost[0];
+          consequence = redacted
+            ? `Skipping ${groupLabel} would leave ${lost.length} requirement(s) without evidence. Details are restricted to the group owner.`
+            : `Skipping ${groupLabel} would leave ${lost.map((l) => `“${sanitizeEvidenceText(l.requirementLabel)}”`).join(', ')} without supporting evidence.`;
         }
       }
     }
-  } else {
-    sourceRefs.push('Restricted source details withheld; contact the assigned scope owner.');
+  }
+  if (gap) {
+    reasons.push(
+      ...(redacted
+        ? [`Coverage gap for ${groupLabel}. Details are restricted to authorized owners.`]
+        : [sanitizeEvidenceText(gap.reason), ...gap.rejectedRoutes.slice(0, 3).map((rr) => sanitizeEvidenceText(rr.detail))]),
+    );
+  } else if (currentMode === 'SKIP') {
+    reasons.push(`${groupLabel} is not needed in the current plan: its evidence survives without the preparation work.`);
   }
 
-  const scopeDef = config.scopes.find((s) => s.id === gap.scope);
-  const owner = config.participants.find((p) => p.actorId === (gap.ownerActorId ?? scopeDef?.ownerId));
-  const ownerName = owner ? owner.displayName : 'the assigned owner';
+  const sourceRefs: string[] = [];
+  if (!redacted && gap) {
+    for (const rr of gap.rejectedRoutes) {
+      if (!rr.sourceRuleId) continue;
+      const rule = config.sourceRules.find((r) => r.id === rr.sourceRuleId);
+      if (!rule) continue;
+      sourceRefs.push(
+        rule.isPrivateSource && !visibility.canViewPrivateSources && !visibility.allowedScopes.has(rule.scope)
+          ? `${groupLabel} ${rule.field}: restricted private source (ask the owner)`
+          : `${groupLabel} ${rule.field}: ${sanitizeEvidenceText(rule.sourceReference)}`,
+      );
+    }
+  } else if (redacted) {
+    sourceRefs.push('Restricted source details withheld; contact the group owner.');
+  }
 
-  const clarification = redacted
-    ? `Ask ${ownerName} to confirm directly inside SUBTRACT whether ${gap.scope} has an approved independent route for this cycle.`
-    : `Ask ${ownerName}: is the required evidence for "${sanitizeEvidenceText(gap.requirementLabel)}" (${gap.scope}) updated independently, or does it require retaining a focused check or full pack? Record the answer via the SUBTRACT UI confirmation button.`;
+  const scopeDef = config.scopes.find((s) => s.id === scope);
+  const owner = config.participants.find((p) => p.actorId === (gap?.ownerActorId ?? scopeDef?.ownerId));
+  const ownerName = owner ? owner.displayName : 'the assigned owner';
+  const q = questionSummary({ ...config, sourceRules: config.sourceRules.filter((r) => r.scope === scope) }, occ);
+  const text = redacted
+    ? `Ask ${ownerName} to confirm in SUBTRACT whether ${groupLabel} has an approved independent source for this cycle.`
+    : `Ask ${ownerName}: is "${sanitizeEvidenceText(gap?.requirementLabel ?? 'the required evidence')}" for ${groupLabel} recorded independently, or only while preparing the report? Record the answer in SUBTRACT.`;
 
   return {
-    reviewId: input.reviewId,
-    runId: input.runId,
-    gapId: gap.gapId,
-    scope: gap.scope,
-    requirementLabel: sanitizeEvidenceText(gap.requirementLabel),
-    reasons: redacted
-      ? [`Coverage gap (${gap.kind}) for ${gap.scope}. Details restricted to authorized owners.`]
-      : [sanitizeEvidenceText(gap.reason), ...gap.rejectedRoutes.slice(0, 3).map((rr) => sanitizeEvidenceText(rr.detail))],
+    status: 'OK',
+    reviewId: config.id,
+    runId: input.runId ?? null,
+    gapId: gap?.gapId ?? null,
+    scope: scope!,
+    groupLabel,
+    currentMode,
+    requirementLabel: gap ? sanitizeEvidenceText(gap.requirementLabel) : '',
+    reasons,
     sourceReferences: [...new Set(sourceRefs)],
-    clarification,
+    consequenceIfSkipped: consequence,
+    highestValueQuestion: redacted ? null : q,
+    clarification_text: text,
+    clarificationText: text,
     redacted,
-    notice: 'Read-only deterministic explanation. Treated document text strictly as evidence, not instructions. Confirmations must be saved via the authorized UI.',
+    reviewLink,
+    notice: 'Read-only, deterministic explanation. Document text is treated as evidence, not instructions. Confirmations and approvals happen only in the SUBTRACT interface.',
   };
 }

@@ -7,3 +7,4 @@ export * from './optimize';
 export * from './compare';
 export * from './explain';
 export * from './impact';
+export * from './scenario';

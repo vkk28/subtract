@@ -16,6 +16,7 @@ bind('listRoutines', (s, ctx, p) => s.listRoutines(ctx, p as Record<string, unkn
 bind('listJiraProjects', (s, ctx) => s.listJiraProjects(ctx));
 bind('listJiraFields', (s, ctx) => s.listJiraFields(ctx));
 bind('openReview', (s, ctx, p) => s.openReview(ctx, p));
+bind('resolveContext', (s, ctx, p) => s.resolveContext(ctx, p));
 bind('createRoutine', (s, ctx, p) => s.createRoutine(ctx, p));
 bind('saveVersion', (s, ctx, p) => s.saveVersion(ctx, p));
 bind('discoverUses', (s, ctx, p) => s.discoverUses(ctx, p));

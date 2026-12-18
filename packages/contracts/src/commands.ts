@@ -12,6 +12,7 @@ import {
   OpaqueIdSchema,
   PosIntSchema,
   ReferenceEntrySchema,
+  RequirementScheduleSchema,
   ResponseKindSchema,
   RoleSchema,
   RoutineConfigSchema,
@@ -39,7 +40,19 @@ export const WhatIfOverrideSchema = z.object({
   routeConfirmed: z.record(z.string(), z.boolean()).default({}),
   /** Override response for (periodKey::scope) with null to simulate missing reply (G11). */
   missingReplyKeys: z.array(z.string()).default([]),
-  /** Optional synthetic extra events appended in preview (e.g. G10 reversal preview). */
+  /**
+   * Changes to when specific requirements apply. ADD keeps existing obligations in force;
+   * REPLACE only when the change explicitly replaces them. Never selected by category.
+   */
+  requestChanges: z
+    .array(
+      z.object({
+        requirementIds: z.array(OpaqueIdSchema).min(1),
+        schedule: RequirementScheduleSchema,
+        mode: z.enum(['ADD', 'REPLACE']).default('ADD'),
+      }),
+    )
+    .default([]),
   searchBudgetMs: PosIntSchema.optional(),
   maxNodes: PosIntSchema.optional(),
 });
@@ -64,6 +77,13 @@ export const OpenReviewInputSchema = z.object({
   mode: EnvironmentModeSchema.default('SAMPLE'),
   /** Sample-only: optional spoof/test impersonated role-actor strictly ignored in LIVE mode. */
   sampleActorId: OpaqueIdSchema.optional(),
+});
+
+export const ResolveContextInputSchema = z.object({
+  anchor: z.object({
+    kind: z.enum(['JIRA_PROJECT', 'JIRA_ISSUE', 'CONFLUENCE_PAGE']),
+    id: OpaqueIdSchema,
+  }),
 });
 
 export const CreateRoutineInputSchema = z.object({
@@ -118,6 +138,8 @@ export const CapturePageInputSchema = z.object({
   explicitIssueIds: z.array(OpaqueIdSchema).optional(),
   cursor: z.string().nullable().optional(),
   includeWorklogs: z.boolean().default(false),
+  /** Number of weekly occurrences to reconstruct, ending at periodKey (1–26). */
+  historyWeeks: z.number().int().min(1).max(26).optional(),
 });
 
 export const ContinueCaptureInputSchema = z.object({
@@ -125,6 +147,8 @@ export const ContinueCaptureInputSchema = z.object({
   reviewId: OpaqueIdSchema,
   mode: EnvironmentModeSchema.default('LIVE'),
   jobId: OpaqueIdSchema,
+  /** Cancel the capture instead of resuming it. */
+  cancel: z.boolean().default(false),
 });
 
 export const BindConfluenceSelectionInputSchema = MutationEnvelopeSchema.extend({
@@ -270,6 +294,10 @@ export const SubmitCheckInputSchema = MutationEnvelopeSchema.extend({
   coveredThrough: IsoInstantSchema.optional(),
   sourceEvidenceAt: IsoInstantSchema.optional(),
   evidencePointer: z.string().max(500).default(''),
+  /** ITEM_DRAFT for an answer about specific items (e.g. from one Jira issue); GROUP_CONFIRMED after reviewing the scoped list. */
+  confirmation: z.enum(['GROUP_CONFIRMED', 'ITEM_DRAFT']).optional(),
+  /** Subjects the respondent reviewed; a group confirmation must include every case in the scope. */
+  reviewedSubjectIds: z.array(OpaqueIdSchema).optional(),
   sampleActorId: OpaqueIdSchema.optional(),
 });
 
@@ -307,6 +335,10 @@ export const CommitActionsInputSchema = MutationEnvelopeSchema.extend({
   cycleKey: OpaqueIdSchema,
   effectKeys: z.array(OpaqueIdSchema).min(1),
   assigneeBySubject: z.record(z.string(), OpaqueIdSchema).optional(),
+  /** Server-owned preview ID returned by previewActions; required in live mode. */
+  previewId: z.string().min(1).max(128).optional(),
+  /** Revision the preview was computed at (defaults to expectedRevision). */
+  previewRevision: NonNegIntSchema.optional(),
   sampleActorId: OpaqueIdSchema.optional(),
 });
 
@@ -321,7 +353,9 @@ export const AcknowledgeActionInputSchema = MutationEnvelopeSchema.extend({
 export const RestoreInputSchema = MutationEnvelopeSchema.extend({
   reviewId: OpaqueIdSchema,
   mode: EnvironmentModeSchema.default('SAMPLE'),
-  scopes: z.array(OpaqueIdSchema).optional(), // empty/omitted => restore all
+  scopes: z.array(OpaqueIdSchema).optional(), // empty/omitted => restore all (unless failedStepIds is given)
+  /** Shared steps that failed or became unavailable; every group depending on them is restored. */
+  failedStepIds: z.array(OpaqueIdSchema).optional(),
   reason: z.string().min(1).max(1000),
   reverseTransitions: z.boolean().default(false),
   sampleActorId: OpaqueIdSchema.optional(),
@@ -378,17 +412,35 @@ export const PurgeReviewInputSchema = z.object({
   confirmTitle: z.string().min(1).max(200),
 });
 
-export const RovoPriceRequestInputSchema = z.object({
-  reviewId: OpaqueIdSchema,
-  cadence: CadenceSchema,
-  startDate: LocalDateSchema,
-});
+export const RovoPriceRequestInputSchema = z
+  .object({
+    /** Exact review ID, or a human routine name resolved against routines the caller can see. */
+    reviewId: OpaqueIdSchema.optional(),
+    reviewName: z.string().min(1).max(200).optional(),
+    cadence: CadenceSchema,
+    startDate: LocalDateSchema,
+    /** Required for BIWEEKLY: which occurrence is the first one. */
+    anchorDate: LocalDateSchema.optional(),
+    /** Required for AD_HOC: the explicit dates the request applies to. */
+    dates: z.array(LocalDateSchema).max(16).optional(),
+    /** The specific request: a bound passage or explicit requirement IDs. Never chosen by category. */
+    bindingId: OpaqueIdSchema.optional(),
+    requirementIds: z.array(OpaqueIdSchema).max(50).optional(),
+    count: z.number().int().min(1).max(12).default(4),
+  })
+  .refine((v) => Boolean(v.reviewId || v.reviewName), 'Provide reviewId or reviewName');
 
-export const RovoExplainGapInputSchema = z.object({
-  reviewId: OpaqueIdSchema,
-  runId: OpaqueIdSchema,
-  gapId: OpaqueIdSchema,
-});
+export const RovoExplainGapInputSchema = z
+  .object({
+    reviewId: OpaqueIdSchema.optional(),
+    reviewName: z.string().min(1).max(200).optional(),
+    /** Optional: a frozen run; defaults to the current plan. */
+    runId: OpaqueIdSchema.optional(),
+    gapId: OpaqueIdSchema.optional(),
+    /** Human group name or ID, e.g. "West". */
+    group: z.string().min(1).max(120).optional(),
+  })
+  .refine((v) => Boolean(v.reviewId || v.reviewName), 'Provide reviewId or reviewName');
 
 export const AutomationModeInputSchema = z.object({
   reviewId: OpaqueIdSchema.optional(),

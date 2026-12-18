@@ -189,3 +189,16 @@ export function computeNextActions(params: {
   }
   return [...new Set(actions)];
 }
+
+/**
+ * Producers see in-force instructions only for their own groups; broad roles see all. Other groups'
+ * entries are removed entirely (not redacted) so payloads reveal nothing about them.
+ */
+export function projectInstructionsForActor<T extends { scope: string }>(
+  instructions: Record<string, T>,
+  participant: Participant,
+): Record<string, T> {
+  if (hasRole(participant, 'COORDINATOR', 'RECIPIENT', 'FINANCE', 'BACKUP', 'EVALUATOR')) return instructions;
+  const allowed = new Set(participant.scopes);
+  return Object.fromEntries(Object.entries(instructions).filter(([scope]) => allowed.has(scope)));
+}

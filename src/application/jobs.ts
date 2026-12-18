@@ -1,3 +1,4 @@
+import { getPlanningSnapshot } from './service';
 import type { AuditEvent, TrialState } from '@subtract/contracts';
 import { choose, compile, replay } from '@subtract/engine';
 import { makeCorrelationId, makeOpaqueId } from './errors';
@@ -33,7 +34,7 @@ export async function processQueueJob(
       return { handled: true, skipped: true, reason: 'Obsolete routine version; ignored safely' };
     }
     const version = await deps.store.getVersion(payload.installationId, payload.routineId, head.activeConfigVersion);
-    const snapshot = await deps.store.getLatestSnapshot(payload.installationId, payload.routineId);
+    const snapshot = await getPlanningSnapshot(deps.store, payload.installationId, payload.routineId);
     if (!version || !snapshot) {
       return { handled: true, skipped: true, reason: 'Missing version or snapshot' };
     }

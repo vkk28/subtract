@@ -102,10 +102,10 @@ export function ImpactView({ view, onRecordEffort, onGoToTrial, busy }: ImpactVi
               </strong>
             </p>
             <p className="muted">
-              Missed required cases: <strong className="num">{impact.missedRequiredCases.length}</strong>
+              Missed required cases: <strong className="num">{impact.missedRequiredCases?.length ?? 'Unknown'}</strong>
               {impact.hasReleaseBlocker ? <span className="lozenge lozenge--danger" style={{ marginLeft: 6 }}>Release blocker</span> : null}
             </p>
-            <p className="muted">Unnecessary escalations: <strong className="num">{impact.unnecessaryEscalations.length}</strong></p>
+            <p className="muted">Unnecessary escalations: <strong className="num">{impact.unnecessaryEscalations?.length ?? 'Unknown'}</strong></p>
           </div>
 
           <div className="card" style={{ background: 'var(--sub-bg-sunken)' }}>
@@ -113,7 +113,7 @@ export function ImpactView({ view, onRecordEffort, onGoToTrial, busy }: ImpactVi
             <h2 className="card__title" style={{ fontSize: 15, marginTop: 8 }}>Trial ledger &amp; follow-ups</h2>
             <p className="muted">All observed trial cost: <strong className="num">{formatMinutes(impact.allTrialCostMinutes)}</strong></p>
             <p className="muted">
-              Net time returned (raw): <strong className="num">{formatDelta(impact.rawNetTimeReturnedMinutes)}</strong>
+              Net time returned (raw): <strong className="num">{impact.rawNetTimeReturnedMinutes === null ? 'Not observed' : formatDelta(impact.rawNetTimeReturnedMinutes)}</strong>
             </p>
             <p className="muted">
               Verified net returned:{' '}
@@ -125,7 +125,7 @@ export function ImpactView({ view, onRecordEffort, onGoToTrial, busy }: ImpactVi
               On-time ack: <strong className="num">{impact.onTimeAcknowledgmentDisplay}</strong>
             </p>
             <p className="muted">
-              Assigned: {impact.assignedCount}/{impact.expectedCount} • Contact confirmed: {impact.contactedCount}/{impact.expectedCount}
+              Assigned: {impact.assignedCount}/{impact.expectedCount ?? '?'} • Contact confirmed: {impact.contactedCount}/{impact.expectedCount ?? '?'}
             </p>
           </div>
         </div>

@@ -97,3 +97,19 @@ export function describeUnexpectedError(err: unknown): Record<string, unknown> {
     at: stack,
   };
 }
+
+/**
+ * Safe operational log line: operation name, duration, counts, retries, conflicts and correlation ID
+ * only. Values must be numbers, booleans or short codes; anything else is dropped so customer details,
+ * notes, secrets and document text never reach logs.
+ */
+export function logOperation(operation: string, fields: Record<string, string | number | boolean | undefined>): void {
+  if (typeof process !== 'undefined' && process.env?.SUBTRACT_SILENT_LOGS === '1') return;
+  const safe: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    if (v === undefined) continue;
+    if (typeof v === 'number' || typeof v === 'boolean') safe[k] = v;
+    else if (typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(v)) safe[k] = v;
+  }
+  console.info(JSON.stringify({ level: 'info', op: operation.slice(0, 64), ...safe }));
+}

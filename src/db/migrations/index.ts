@@ -13,7 +13,7 @@ export interface MigrationOperation {
   readonly statement: string;
 }
 
-export const REQUIRED_MIGRATION_NAME = '010_create_job_checkpoint';
+export const REQUIRED_MIGRATION_NAME = '016_create_retention_tombstone';
 
 export const MIGRATIONS: ReadonlyArray<MigrationOperation> = [
   {
@@ -226,6 +226,108 @@ export const MIGRATIONS: ReadonlyArray<MigrationOperation> = [
         updated_at VARCHAR(40) NOT NULL,
         PRIMARY KEY (installation_id, job_id),
         INDEX idx_job_routine (installation_id, routine_id, status)
+      )
+    `.trim(),
+  },
+  {
+    name: '011_create_response_record',
+    // Versioned replies: every submission and correction is retained (R11). Legacy replies stored in
+    // snapshot_part with access_scope = 'response' remain readable; nothing is backfilled or invented.
+    statement: `
+      CREATE TABLE IF NOT EXISTS response_record (
+        installation_id VARCHAR(191) NOT NULL,
+        routine_id VARCHAR(191) NOT NULL,
+        period_key VARCHAR(64) NOT NULL,
+        scope_id VARCHAR(128) NOT NULL,
+        obligation_id VARCHAR(128) NOT NULL,
+        response_id VARCHAR(191) NOT NULL,
+        submitted_at VARCHAR(40) NOT NULL DEFAULT '',
+        payload_json MEDIUMTEXT NOT NULL,
+        PRIMARY KEY (installation_id, routine_id, response_id),
+        INDEX idx_response_period (installation_id, routine_id, period_key, scope_id)
+      )
+    `.trim(),
+  },
+  {
+    name: '012_create_capture_part',
+    // Resumable capture pages (R02): issue pages, changelog pages and worklog pages under one capture ID.
+    statement: `
+      CREATE TABLE IF NOT EXISTS capture_part (
+        installation_id VARCHAR(191) NOT NULL,
+        capture_id VARCHAR(191) NOT NULL,
+        part_kind VARCHAR(16) NOT NULL,
+        part_number INT NOT NULL,
+        routine_id VARCHAR(191) NOT NULL,
+        cursor_in VARCHAR(512) NULL,
+        cursor_out VARCHAR(512) NULL,
+        item_count INT NOT NULL DEFAULT 0,
+        payload_digest VARCHAR(128) NOT NULL,
+        payload_json MEDIUMTEXT NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        PRIMARY KEY (installation_id, capture_id, part_kind, part_number),
+        INDEX idx_capture_routine (installation_id, routine_id)
+      )
+    `.trim(),
+  },
+  {
+    name: '013_create_routine_archive',
+    statement: `
+      CREATE TABLE IF NOT EXISTS routine_archive (
+        installation_id VARCHAR(191) NOT NULL,
+        routine_id VARCHAR(191) NOT NULL,
+        archived_by VARCHAR(191) NOT NULL,
+        archived_at VARCHAR(40) NOT NULL,
+        reason VARCHAR(500) NOT NULL DEFAULT '',
+        PRIMARY KEY (installation_id, routine_id)
+      )
+    `.trim(),
+  },
+  {
+    name: '014_create_shared_task',
+    // Installation-scoped index of owner-confirmed shared tasks across routines (§13).
+    statement: `
+      CREATE TABLE IF NOT EXISTS shared_task (
+        installation_id VARCHAR(191) NOT NULL,
+        task_key VARCHAR(191) NOT NULL,
+        routine_id VARCHAR(191) NOT NULL,
+        step_id VARCHAR(191) NOT NULL,
+        status VARCHAR(32) NOT NULL,
+        confirmed_by VARCHAR(191) NULL,
+        payload_json MEDIUMTEXT NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        PRIMARY KEY (installation_id, task_key, routine_id, step_id),
+        INDEX idx_shared_task_routine (installation_id, routine_id)
+      )
+    `.trim(),
+  },
+  {
+    name: '015_create_notification',
+    // Deduplicated reminders keyed by occurrence, obligation, meaningful change and recipient (§14).
+    statement: `
+      CREATE TABLE IF NOT EXISTS notification (
+        installation_id VARCHAR(191) NOT NULL,
+        dedupe_key VARCHAR(255) NOT NULL,
+        routine_id VARCHAR(191) NOT NULL,
+        recipient_id VARCHAR(191) NOT NULL,
+        status VARCHAR(32) NOT NULL,
+        payload_json MEDIUMTEXT NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        PRIMARY KEY (installation_id, dedupe_key),
+        INDEX idx_notification_recipient (installation_id, recipient_id, status)
+      )
+    `.trim(),
+  },
+  {
+    name: '016_create_retention_tombstone',
+    // Purged routines leave a tombstone so delayed jobs cannot resurrect deleted data (§4).
+    statement: `
+      CREATE TABLE IF NOT EXISTS retention_tombstone (
+        installation_id VARCHAR(191) NOT NULL,
+        routine_id VARCHAR(191) NOT NULL,
+        purged_by VARCHAR(191) NOT NULL,
+        purged_at VARCHAR(40) NOT NULL,
+        PRIMARY KEY (installation_id, routine_id)
       )
     `.trim(),
   },

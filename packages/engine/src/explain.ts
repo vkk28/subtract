@@ -1,6 +1,7 @@
 import type { DisclosureLevel, PeriodWindow, RoutineConfig } from '@subtract/contracts';
 import { buildWeeklyCalendar } from './calendar';
 import { choose, compile, evaluateCandidate } from './optimize';
+import { applicableRequirementKey } from './scenario';
 import type {
   CandidatePlan,
   ComparisonResult,
@@ -322,15 +323,21 @@ export function price(params: {
     proposedConfig === config &&
     Object.keys(baseOptions).length === 0 &&
     Object.keys(proposedOptions).length === 0;
-  const baseCacheByClose = new Map<boolean, ReturnType<typeof choose>>();
-  const propCacheByClose = new Map<boolean, ReturnType<typeof choose>>();
-  const compiledCacheByClose = new Map<boolean, ReturnType<typeof compile>>();
+  // Cache solved models by effective inputs: close flag AND the exact requirements that apply on the date.
+  const baseCacheByKey = new Map<string, ReturnType<typeof choose>>();
+  const propCacheByKey = new Map<string, ReturnType<typeof choose>>();
+  const compiledCacheByKey = new Map<string, ReturnType<typeof compile>>();
 
   for (const period of calendar) {
-    const baseCompiled =
-      (sameInputs ? compiledCacheByClose.get(period.isClose) : undefined) ?? compile(config, period, baseOptions);
-    if (sameInputs) compiledCacheByClose.set(period.isClose, baseCompiled);
-    const propCompiled = sameInputs ? baseCompiled : compile(proposedConfig, period, proposedOptions);
+    const isCloseEff = typeof baseOptions.isClose === 'boolean' ? baseOptions.isClose : period.isClose;
+    const baseKey = `${isCloseEff}|${applicableRequirementKey(config, period, baseOptions.isClose)}`;
+    const propKey = `${typeof proposedOptions.isClose === 'boolean' ? proposedOptions.isClose : period.isClose}|${applicableRequirementKey(proposedConfig, period, proposedOptions.isClose)}`;
+    const baseCompiled = compiledCacheByKey.get(`b:${baseKey}`) ?? compile(config, period, baseOptions);
+    compiledCacheByKey.set(`b:${baseKey}`, baseCompiled);
+    const propCompiled = sameInputs
+      ? baseCompiled
+      : (compiledCacheByKey.get(`p:${propKey}`) ?? compile(proposedConfig, period, proposedOptions));
+    if (!sameInputs) compiledCacheByKey.set(`p:${propKey}`, propCompiled);
 
     if (!baseCompiled.ok || !propCompiled.ok) {
       baseAll = false;
@@ -352,15 +359,15 @@ export function price(params: {
       continue;
     }
 
-    let baseRes = baseCacheByClose.get(period.isClose);
+    let baseRes = baseCacheByKey.get(baseKey);
     if (!baseRes) {
       baseRes = choose(baseCompiled.model, { maxAlternatives: 1 });
-      baseCacheByClose.set(period.isClose, baseRes);
+      baseCacheByKey.set(baseKey, baseRes);
     }
-    let propRes = sameInputs ? baseRes : propCacheByClose.get(period.isClose);
+    let propRes = sameInputs ? baseRes : propCacheByKey.get(propKey);
     if (!propRes) {
       propRes = choose(propCompiled.model, { maxAlternatives: 1 });
-      propCacheByClose.set(period.isClose, propRes);
+      propCacheByKey.set(propKey, propRes);
     }
 
     const bMin = baseRes.chosenPlan?.recurringMinutes ?? null;

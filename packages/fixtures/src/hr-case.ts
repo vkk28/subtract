@@ -600,6 +600,8 @@ export function buildHrBundle(opts: BuildHrOptions = {}): HrBundle {
       sourceEvidenceAt: '2026-11-06T14:00:00Z',
       evidencePointer: 'Portal receipt signature',
       isFixtureDefault: true,
+      confirmation: 'GROUP_CONFIRMED',
+      reviewedSubjectIds: [],
     },
     {
       id: 'hr-resp-b',
@@ -615,6 +617,8 @@ export function buildHrBundle(opts: BuildHrOptions = {}): HrBundle {
       sourceEvidenceAt: '2026-11-06T16:00:00Z',
       evidencePointer: replyKind === 'ITEMS' ? 'Direct employee confirmation' : '',
       isFixtureDefault: true,
+      confirmation: 'GROUP_CONFIRMED',
+      reviewedSubjectIds: [],
     },
   ];
 

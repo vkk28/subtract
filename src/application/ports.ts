@@ -121,6 +121,19 @@ export interface CasUpdateParams {
   updatedAt: string;
 }
 
+export interface CapturePart {
+  captureId: string;
+  routineId: string;
+  kind: 'ISSUES' | 'CHANGELOG' | 'WORKLOG' | 'RECHECK';
+  partNumber: number;
+  cursorIn: string | null;
+  cursorOut: string | null;
+  itemCount: number;
+  digest: string;
+  payload: unknown;
+  createdAt: string;
+}
+
 export const MAX_CONTROL_DATA_BYTES = 512 * 1024; // 512 KiB bounded authoritative control journal
 
 export interface TrialStore {
@@ -131,7 +144,14 @@ export interface TrialStore {
   getHead(installationId: string, routineId: string): Promise<RoutineHeadRow | null>;
   findHeadByAnchor(installationId: string, anchorKind: string, anchorId: string): Promise<RoutineHeadRow | null>;
   createRoutine(head: RoutineHeadRow, version: RoutineVersionRow): Promise<void>;
-  saveVersion(version: RoutineVersionRow): Promise<void>;
+  /**
+   * Insert-only publication of an immutable candidate version. Returns `inserted: false` with the
+   * existing hash when the slot is taken; the same hash is an idempotent retry, a different hash is
+   * a lost race and the caller must not publish. Never overwrites an existing version payload.
+   */
+  insertVersion(version: RoutineVersionRow): Promise<{ inserted: boolean; existingHash: string | null }>;
+  /** Highest version slot used for the routine (including candidates that lost a publication race). */
+  getMaxVersionId(installationId: string, routineId: string): Promise<number>;
   getVersion(installationId: string, routineId: string, versionId: number): Promise<RoutineVersionRow | null>;
   casUpdateHead(params: CasUpdateParams): Promise<{ updated: boolean; current: RoutineHeadRow | null }>;
   listDueHeads(nowIso: string): Promise<RoutineHeadRow[]>;
@@ -155,6 +175,20 @@ export interface TrialStore {
   listCycleRecords(installationId: string, routineId: string): Promise<CycleRecordRow[]>;
 
   upsertAction(installationId: string, routineId: string, cycleKey: string, action: ActionIntent, updatedAt: string): Promise<void>;
+  /**
+   * Durable reservation of one logical effect BEFORE any external write: conditional insert keyed by
+   * (installation, effectKey). Only the caller that receives `claimed: true` may dispatch.
+   */
+  claimAction(installationId: string, routineId: string, cycleKey: string, action: ActionIntent, updatedAt: string): Promise<{ claimed: boolean; current: ActionIntent }>;
+  /** Compare-and-set on an existing action's status (e.g. FAILED -> DISPATCHED for a guarded re-dispatch). */
+  transitionAction(
+    installationId: string,
+    routineId: string,
+    cycleKey: string,
+    expectedStatus: ActionIntent['status'],
+    next: ActionIntent,
+    updatedAt: string,
+  ): Promise<boolean>;
   getAction(installationId: string, actionId: string): Promise<ActionIntent | null>;
   getActionByEffectKey(installationId: string, effectKey: string): Promise<ActionIntent | null>;
   listActions(installationId: string, routineId: string, cycleKey?: string): Promise<ActionIntent[]>;
@@ -162,11 +196,16 @@ export interface TrialStore {
   saveEffortEntry(installationId: string, entry: EffortEntry): Promise<boolean>; // false if duplicate sourceKey
   listEffortEntries(installationId: string, routineId: string, cycleKey?: string): Promise<EffortEntry[]>;
 
+  /** Appends audit events. Never drops an event on ordinal collision; a retry with the same event ID is idempotent. */
   appendAuditEvents(installationId: string, events: AuditEvent[]): Promise<void>;
   listAuditEvents(installationId: string, routineId: string, limit?: number): Promise<AuditEvent[]>;
 
   saveJobCheckpoint(installationId: string, job: JobCheckpoint): Promise<void>;
   getJobCheckpoint(installationId: string, jobId: string): Promise<JobCheckpoint | null>;
+
+  /** Resumable capture parts (issue, changelog and worklog pages) under one capture ID (R02). */
+  saveCapturePart(installationId: string, part: CapturePart): Promise<void>;
+  listCaptureParts(installationId: string, captureId: string): Promise<CapturePart[]>;
 
   purgeRoutine(installationId: string, routineId: string): Promise<void>;
   purgeNamespace(installationId: string): Promise<void>;
@@ -193,6 +232,8 @@ export interface JiraSearchPage {
     fields: Record<string, string | null>;
     projectKey: string;
     updatedAt?: string;
+    createdAt?: string;
+    labels?: string[];
     restricted?: boolean;
   }>;
   nextPageToken: string | null;
@@ -243,6 +284,8 @@ export interface WorkSource {
     fields: string[];
     nextPageToken?: string | null;
     maxResults?: number;
+    /** Only issues updated at or after this instant (used to recheck changes during a capture). */
+    updatedAfter?: string;
   }): Promise<JiraSearchPage>;
   bulkFetchChangelogs(params: {
     actorId: string;

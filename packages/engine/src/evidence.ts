@@ -1,3 +1,4 @@
+import { requirementAppliesOn } from './calendar';
 import type {
   EvidenceRoute,
   EventRecord,
@@ -73,6 +74,8 @@ export interface StaticCoverageParams {
   allowUnconfirmedRoutes: boolean;
   /** When true, ignore step availability (used to test reachability / distinguish INFEASIBLE vs unavailable). */
   ignoreStepAvailability?: boolean;
+  /** Local occurrence date used to resolve requirement schedules. */
+  localDate?: string;
 }
 
 function checkSourceRuleSupport(
@@ -325,6 +328,13 @@ export function evaluateStaticCoverage(params: StaticCoverageParams): CoverageRe
 
   const activeReqs = requirements.filter((r) => {
     if (!r.active) return false;
+    if (params.localDate) return requirementAppliesOn(r, params.localDate, isClose);
+    // Without an occurrence date, a date-specific schedule is treated as applying (stricter, never looser).
+    if (r.schedule) {
+      if (r.schedule.kind === 'CLOSE_ONLY') return isClose;
+      if (r.schedule.kind === 'ORDINARY_ONLY') return !isClose;
+      return true;
+    }
     if (r.closeOnly && !isClose) return false;
     if (r.ordinaryOnly && isClose) return false;
     return true;

@@ -219,7 +219,10 @@ export interface ReplyIssue {
     | 'LATE_REPLY'
     | 'STALE_COVERAGE'
     | 'BACKDATED_EVIDENCE'
-    | 'INVALID_SUBJECT_SCOPE';
+    | 'INVALID_SUBJECT_SCOPE'
+    | 'PROVISIONAL_REPLY'
+    | 'RECONFIRM_AFTER_EDIT'
+    | 'DRAFT_ONLY';
   message: string;
   expectedRespondent?: string;
   submittedBy?: string | null;

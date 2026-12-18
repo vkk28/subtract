@@ -69,6 +69,7 @@ export const RESOLVER_COMMANDS = [
   'evaluateNow',
   'listJiraProjects',
   'listJiraFields',
+  'resolveContext',
 ] as const;
 
 export type ResolverCommand = (typeof RESOLVER_COMMANDS)[number];

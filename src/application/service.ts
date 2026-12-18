@@ -25,6 +25,7 @@ import {
   RecordEffortInputSchema,
   RehearseInputSchema,
   ResetSampleInputSchema,
+  ResolveContextInputSchema,
   RestoreInputSchema,
   SampleClockInputSchema,
   SaveVersionInputSchema,
@@ -47,7 +48,6 @@ import {
   type PeriodWindow,
   type RoutineConfig,
   type SealedReferenceSet,
-  type Subject,
   type TargetedResponse,
   type TrialControlData,
   type TrialState,
@@ -60,13 +60,14 @@ import {
   compile,
   computeImpact,
   constructCounterfactual,
-  deriveBaselineFromChangelog,
   evaluateCandidate,
   explain,
   price,
   prioritizeQuestions,
   recovery,
   replay,
+  replayPolicy,
+  applyRequestChange,
   score,
   type CandidatePlan,
   type ComparisonResult,
@@ -99,7 +100,7 @@ import {
   resolveSampleNamespace,
   type TrustedContext,
 } from './context';
-import { AppError, describeUnexpectedError, makeCorrelationId, makeOpaqueId, redactError } from './errors';
+import { AppError, describeUnexpectedError, logOperation, makeCorrelationId, makeOpaqueId, redactError } from './errors';
 import {
   buildActionId,
   buildCorrelationMarker,
@@ -120,6 +121,7 @@ import {
 } from './ports';
 import {
   computeNextActions,
+  projectInstructionsForActor,
   projectConfigForActor,
   projectResponsesForActor,
   projectTrialForActor,
@@ -132,6 +134,8 @@ import {
 } from './sample';
 import { handleRovoExplainGap, handleRovoPriceRequest } from './rovo';
 import { handleCheckAutomationMode } from './automation';
+import { resolveAllInstructions, scopesAffectedByFailedSteps, type ResolvedInstruction } from './instructions';
+import { buildCaptureQueryDigest, finalizeCapture, runCaptureSteps } from './capture';
 
 /** Placeholder actor used by the live setup form before the server knows the authenticated account. */
 export const LIVE_SELF_PLACEHOLDER = 'self';
@@ -174,7 +178,14 @@ export interface ReviewViewPayload {
   naiveComparison: ComparisonResult | null;
   chosenComparison: ComparisonResult | null;
   hypotheticalComparison: ComparisonResult | null;
+  /** Pricing of the scenario on screen (equals savedCalendarPricing unless an unsaved draft is active). */
   calendarPricing: PriceComparison;
+  /** Pricing of the saved plan, always labeled separately from a draft. */
+  savedCalendarPricing: PriceComparison;
+  scenario: { kind: 'SAVED' | 'DRAFT'; configVersion: number; overridesDigest: string | null; note: string };
+  validationDiagnostics: ValidationDiagnostics | null;
+  /** Current in-force instruction per group from the single server resolver (R03). */
+  instructions: Record<string, ResolvedInstruction>;
   counterfactual: CounterfactualComparison | null;
   explanation: ExplanationResult | null;
   questions: QuestionPriority[];
@@ -202,6 +213,10 @@ export interface ReviewViewPayload {
   capabilities: TrustedContext['capabilities'];
   hasSealedReference: boolean;
   latestSnapshotCompleteness: SnapshotPayload['completeness'] | 'NONE';
+  captureStatus: {
+    inUse: { snapshotId: string; completeness: SnapshotPayload['completeness']; capturedAt: string; population: number; eventCount: number; stale: boolean } | null;
+    latestAttempt: { snapshotId: string; completeness: SnapshotPayload['completeness']; capturedAt: string; reasons: string[] } | null;
+  };
   schemaReady: boolean;
   now: string;
 }
@@ -301,7 +316,16 @@ function overridesToCompileOptions(ov?: WhatIfOverride): CompileOptions {
 }
 
 function applyCadenceOverrides(config: RoutineConfig, ov?: WhatIfOverride): RoutineConfig {
-  if (!ov?.requirementCadence || Object.keys(ov.requirementCadence).length === 0) return config;
+  let out = config;
+  for (const change of ov?.requestChanges ?? []) {
+    const applied = applyRequestChange(out, change);
+    if (applied.clarification) {
+      throw new AppError('CLARIFICATION_REQUIRED', applied.clarification, { retryable: false });
+    }
+    out = applied.config;
+  }
+  if (!ov?.requirementCadence || Object.keys(ov.requirementCadence).length === 0) return out;
+  config = out;
   return {
     ...config,
     requirements: config.requirements.map((r) => {
@@ -314,6 +338,62 @@ function applyCadenceOverrides(config: RoutineConfig, ov?: WhatIfOverride): Rout
       };
     }),
   };
+}
+
+export interface ComparisonSummary {
+  matchingListPeriods: number;
+  passingOverallPeriods: number;
+  totalPeriods: number;
+  failingPeriods: string[];
+}
+
+export interface ValidationDiagnostics {
+  fixedMethodPlanKey: string;
+  fixedMethodMinutes: number;
+  ordinaryRules: ComparisonSummary | null;
+  closeRulesEnforced: ComparisonSummary | null;
+  perDatePolicy: (ComparisonSummary & { planByPeriod: Record<string, { planKey: string; minutes: number }>; policyDigest: string }) | null;
+  note: string;
+}
+
+function summarizeComparison(c: ComparisonResult): ComparisonSummary {
+  return {
+    matchingListPeriods: c.matchingListPeriods,
+    passingOverallPeriods: c.passingOverallPeriods,
+    totalPeriods: c.totalPeriods,
+    failingPeriods: c.periods.filter((p) => !p.overallPass).map((p) => p.periodKey),
+  };
+}
+
+function hasEffectiveOverrides(ov?: WhatIfOverride): boolean {
+  if (!ov) return false;
+  return (
+    ov.assumeAllIndependent ||
+    Object.keys(ov.sourceOrigins).length > 0 ||
+    Object.keys(ov.stepMinutes).length > 0 ||
+    Object.keys(ov.stepAvailable).length > 0 ||
+    Object.keys(ov.requirementActive).length > 0 ||
+    Object.keys(ov.requirementCadence).length > 0 ||
+    Object.keys(ov.forcedChoices).length > 0 ||
+    Object.keys(ov.routeConfirmed).length > 0 ||
+    (ov.requestChanges?.length ?? 0) > 0 ||
+    typeof ov.forceClose === 'boolean'
+  );
+}
+
+/**
+ * Planning always uses the latest COMPLETE snapshot; a partial refresh never replaces it (it stays
+ * visible as the latest attempt). Falls back to the newest attempt only when nothing complete exists.
+ */
+export async function getPlanningSnapshot(store: TrialStore, tenantKey: string, routineId: string): Promise<SnapshotPayload | null> {
+  const all = await store.listSnapshots(tenantKey, routineId);
+  return all.find((s) => s.completeness === 'COMPLETE') ?? all[0] ?? null;
+}
+
+function mergeActionLists(journal: ReadonlyArray<ActionIntent>, stored: ReadonlyArray<ActionIntent>): ActionIntent[] {
+  const byEffect = new Map(journal.map((a) => [a.effectKey, a]));
+  for (const a of stored) byEffect.set(a.effectKey, a);
+  return [...byEffect.values()];
 }
 
 function formatDuration(minutes: number): string {
@@ -540,6 +620,79 @@ export class SubtractService {
     ]);
   }
 
+  /**
+   * Publishes an immutable candidate version and moves the head with one conditional update (R10).
+   * The version slot is allocated past every existing slot (including lost-race orphans) and inserted
+   * insert-only; a lost head race can never overwrite the winner or attach a different payload to
+   * its version. The loser gets STALE_REVISION and a CONFLICT audit entry.
+   */
+  private async publishVersion(params: {
+    store: TrialStore;
+    tenantKey: string;
+    head: RoutineHeadRow;
+    draft: RoutineConfig;
+    actorId: string;
+    nowIso: string;
+    reason: string;
+    correlationId: string;
+    operation: string;
+    expectedRevision: number;
+    nextState?: TrialState;
+    nextControl?: TrialControlData | null;
+    nextPlanHash?: string;
+    changedScope?: string;
+    summary?: string;
+  }): Promise<{ head: RoutineHeadRow; config: RoutineConfig }> {
+    const { store, tenantKey, head, actorId, nowIso } = params;
+    let nextConfig: RoutineConfig | null = null;
+    for (let attempt = 0; attempt < 4 && !nextConfig; attempt++) {
+      const maxId = await store.getMaxVersionId(tenantKey, head.routineId);
+      const versionId = Math.max(maxId, head.activeConfigVersion, params.draft.version - 1) + 1;
+      const candidate: RoutineConfig = { ...params.draft, version: versionId };
+      const configHash = digestCanonical(candidate);
+      const ins = await store.insertVersion({
+        installationId: tenantKey,
+        routineId: head.routineId,
+        versionId,
+        configHash,
+        schemaVersion: 1,
+        config: candidate,
+        createdBy: actorId,
+        createdAt: nowIso,
+        reason: params.reason.slice(0, 500),
+      });
+      if (ins.inserted || ins.existingHash === configHash) nextConfig = candidate;
+    }
+    if (!nextConfig) {
+      throw new AppError('STALE_REVISION', 'Another configuration was saved at the same time. Reload and reapply your edits.', { retryable: true });
+    }
+    const nextControl = params.nextControl === undefined ? head.controlData : params.nextControl;
+    assertControlDataSize(nextControl);
+    const cas = await store.casUpdateHead({
+      installationId: tenantKey,
+      routineId: head.routineId,
+      expectedRevision: params.expectedRevision,
+      nextState: params.nextState ?? head.state,
+      nextPlanHash: params.nextPlanHash ?? head.planHash,
+      nextActiveCycleId: head.activeCycleId,
+      nextActiveConfigVersion: nextConfig.version,
+      nextControlData: nextControl,
+      nextExpiresAt: nextControl?.expiresAt ?? head.expiresAt,
+      nextDueAt: nextControl?.checkGateAt ?? head.nextDueAt,
+      updatedAt: nowIso,
+    });
+    if (!cas.updated || !cas.current) {
+      await this.recordAudit(store, tenantKey, head.routineId, cas.current?.revision ?? head.revision, actorId, params.operation, params.changedScope ?? 'routine', params.reason, [], 'CONFLICT', `Lost a concurrent save; candidate v${nextConfig.version} was not published.`, params.correlationId, nowIso, 1);
+      throw new AppError('STALE_REVISION', 'Another update was saved first. Reload to see the current version, then reapply your edits.', {
+        retryable: true,
+        nextAction: 'Reload the latest review and reapply your edits.',
+        details: { currentRevision: cas.current?.revision ?? null },
+      });
+    }
+    await this.recordAudit(store, tenantKey, head.routineId, cas.current.revision, actorId, params.operation, params.changedScope ?? 'routine', params.reason, params.nextPlanHash ? [params.nextPlanHash] : [], 'OK', params.summary ?? `Published version ${nextConfig.version}`, params.correlationId, nowIso);
+    return { head: cas.current, config: nextConfig };
+  }
+
   private computeRecoveryForPlan(
     config: RoutineConfig,
     period: PeriodWindow,
@@ -628,7 +781,9 @@ export class SubtractService {
     const visibility = buildVisibility(config, participant);
 
     const effectiveConfig = applyCadenceOverrides(config, overrides);
-    const snapshot = await store.getLatestSnapshot(tenantKey, config.id);
+    const allSnapshots = await store.listSnapshots(tenantKey, config.id);
+    const snapshot = allSnapshots.find((x) => x.completeness === 'COMPLETE') ?? allSnapshots[0] ?? null;
+    const latestAttempt = allSnapshots[0] ?? null;
     const periods: PeriodWindow[] =
       snapshot && snapshot.periods.length > 0
         ? snapshot.periods
@@ -678,6 +833,8 @@ export class SubtractService {
     if (responses.length === 0 && snapshot?.responses.length) {
       responses = snapshot.responses;
     }
+    // No reply can certify observations the server has not reached yet (R11).
+    responses = responses.filter((r) => !r.submittedAt || Date.parse(r.submittedAt) <= Date.parse(nowIso));
     if (overrides?.missingReplyKeys?.length) {
       const drop = new Set(overrides.missingReplyKeys);
       responses = responses.filter((r) => !drop.has(`${r.periodKey}::${r.scope}`));
@@ -716,11 +873,55 @@ export class SubtractService {
       config.domain === 'COMMERCIAL' && head.environment === 'SAMPLE'
         ? '2026-11-06'
         : latestPeriod.localDate;
-    const calendarPricing = price({
-      config: effectiveConfig,
-      startDate: calendarStart,
-      count: config.domain === 'HR' ? 1 : 4,
-    });
+    const calendarCount = config.domain === 'HR' ? 1 : 4;
+    // One scenario drives every number: the saved plan and any unsaved draft are priced separately (R04).
+    const savedCalendarPricing = price({ config, startDate: calendarStart, count: calendarCount });
+    const isDraft = Boolean(overrides) && hasEffectiveOverrides(overrides);
+    const calendarPricing = isDraft
+      ? price({
+          config,
+          proposedConfig: effectiveConfig,
+          proposedOptions: { ...compileOpts, isClose: undefined },
+          startDate: calendarStart,
+          count: calendarCount,
+        })
+      : savedCalendarPricing;
+
+    // Validation diagnostics (R05): the fixed ordinary method under ordinary rules and under close
+    // rules are distinct diagnostics; the actual per-date policy is validated separately.
+    let validationDiagnostics: ValidationDiagnostics | null = null;
+    if (planResult.chosenPlan) {
+      const fixedClose = replay(planResult.chosenPlan, model, baseline, events, responses, periods, {
+        periodSpecs: snapshot?.periodSpecs,
+        enforceCloseRequirements: true,
+      });
+      const policy = replayPolicy({
+        config: effectiveConfig,
+        periods,
+        baseline,
+        events,
+        responses,
+        periodSpecs: snapshot?.periodSpecs,
+        compileOptions: { ...compileOpts, isClose: undefined },
+      });
+      validationDiagnostics = {
+        fixedMethodPlanKey: planResult.chosenPlan.planKey,
+        fixedMethodMinutes: planResult.chosenPlan.recurringMinutes,
+        ordinaryRules: refSet && canSeeRef && chosenReplay ? summarizeComparison(score(chosenReplay.periods, refSet)) : null,
+        closeRulesEnforced: refSet && canSeeRef ? summarizeComparison(score(fixedClose.periods, refSet)) : null,
+        perDatePolicy:
+          policy && refSet && canSeeRef
+            ? {
+                ...summarizeComparison(score(policy.replay.periods, refSet)),
+                planByPeriod: Object.fromEntries(
+                  Object.entries(policy.planByPeriod).map(([k, p]) => [k, { planKey: p.planKey, minutes: p.recurringMinutes }]),
+                ),
+                policyDigest: policy.policyDigest,
+              }
+            : null,
+        note: 'The ordinary score never transfers to the per-date policy. Close dates are validated with close obligations enforced.',
+      };
+    }
 
     // Build counterfactual comparison automatically for the first masked CHANGED_IN_WINDOW event (no hardcoded names/weeks!).
     let counterfactual: CounterfactualComparison | null = null;
@@ -759,7 +960,18 @@ export class SubtractService {
 
     const questions = prioritizeQuestions(effectiveConfig, latestPeriod);
 
-    const activeTrial = head.controlData;
+    // The action store is the source of truth for external effects; overlay it on the journal.
+    const storedActions = head.controlData ? await store.listActions(tenantKey, config.id, head.controlData.cycleKey) : [];
+    const activeTrial: TrialControlData | null = head.controlData
+      ? {
+          ...head.controlData,
+          actionIntents: mergeActionLists(head.controlData.actionIntents, storedActions),
+        }
+      : null;
+    const instructions = projectInstructionsForActor(
+      resolveAllInstructions({ head: { ...head, controlData: activeTrial }, config, nowIso, storedActions }),
+      participant,
+    );
     const recPlan = activeTrial
       ? { modeByScope: activeTrial.modeByScope, deliveryOptionId: activeTrial.selectedChoices.delivery, period: activeTrial.periodWindow }
       : planResult.chosenPlan
@@ -779,12 +991,15 @@ export class SubtractService {
     const manualCost =
       calendarPricing.strategies.find((s) => s.strategyId === 'checks-everywhere')?.totalMinutes ?? origCost;
 
+    // Without an independently sealed reference, misses and extras are unknown (never zero).
     const expectedCases =
-      refSet?.entries.flatMap((entry) =>
-        Object.entries(entry.expectedByObligation).flatMap(([ob, ids]) =>
-          ids.map((sid) => ({ subjectId: sid, action: `${entry.periodKey}:${ob}` })),
-        ),
-      ) ?? [];
+      refSet && canSeeRef
+        ? refSet.entries.flatMap((entry) =>
+            Object.entries(entry.expectedByObligation).flatMap(([ob, ids]) =>
+              ids.map((sid) => ({ subjectId: sid, action: `${entry.periodKey}:${ob}` })),
+            ),
+          )
+        : null;
     const ackedMap = new Map<string, ActionIntent>();
     for (const act of activeTrial?.actionIntents ?? []) {
       if (act.subjectId && act.obligationId) {
@@ -811,12 +1026,15 @@ export class SubtractService {
       ) ?? [];
 
     const impact = computeImpact({
+      mode: head.environment,
       originalCostMinutes: origCost,
       bestManualCostMinutes: manualCost,
       effortEntries,
       expectedCases,
-      predictedCases,
+      predictedCases: expectedCases ? predictedCases : [],
       evidenceComplete: Boolean(chosenReplay?.allEvidenceComplete),
+      completedComparableCycles: cycleHistory.filter((c) => c.disposition === 'COMPLETED').length,
+      incompleteCycles: cycleHistory.filter((c) => c.disposition !== 'COMPLETED').length,
       unresolvedWorkReasons: chosenReplay
         ? chosenReplay.periods.flatMap((p) => p.dataQualityIssues)
         : ['No feasible replay plan available.'],
@@ -866,6 +1084,15 @@ export class SubtractService {
       chosenComparison,
       hypotheticalComparison,
       calendarPricing,
+      savedCalendarPricing,
+      scenario: {
+        kind: isDraft ? 'DRAFT' : 'SAVED',
+        configVersion: config.version,
+        overridesDigest: isDraft ? digestCanonical(overrides) : null,
+        note: isDraft ? 'Unsaved scenario. A preview cannot grant authority; save a version to make it the plan.' : 'Saved plan.',
+      },
+      validationDiagnostics,
+      instructions,
       counterfactual,
       explanation,
       questions,
@@ -899,6 +1126,27 @@ export class SubtractService {
       capabilities: ctx.capabilities,
       hasSealedReference: Boolean(refSet),
       latestSnapshotCompleteness: snapshot?.completeness ?? 'NONE',
+      captureStatus: {
+        inUse: snapshot
+          ? {
+              snapshotId: snapshot.snapshotId,
+              completeness: snapshot.completeness,
+              capturedAt: snapshot.createdAt,
+              population: snapshot.periodSpecs[snapshot.periodSpecs.length - 1]?.frozenPopulation.length ?? 0,
+              eventCount: snapshot.events.length,
+              stale: Date.parse(nowIso) - Date.parse(snapshot.createdAt) > 8 * 86_400_000,
+            }
+          : null,
+        latestAttempt:
+          latestAttempt && latestAttempt.snapshotId !== snapshot?.snapshotId
+            ? {
+                snapshotId: latestAttempt.snapshotId,
+                completeness: latestAttempt.completeness,
+                capturedAt: latestAttempt.createdAt,
+                reasons: latestAttempt.periodSpecs.flatMap((ps) => ps.missingReasons).slice(0, 5),
+              }
+            : null,
+      },
       schemaReady: schemaStatus.ready,
       now: nowIso,
     };
@@ -1176,12 +1424,25 @@ export class SubtractService {
         return { data: view, meta: this.buildMeta(view, correlationId) };
       }
 
-      // LIVE mode: look up by reviewId or anchor.
+      // LIVE mode: look up by reviewId or resolve the anchor to authorized routines (R07).
       await this.ensureSchemaReadyForLive('LIVE');
       if (!reviewId && input.anchor) {
         assertNoSampleIdInLive('LIVE', [input.anchor.id], 'anchor ID');
-        const found = await store.findHeadByAnchor(tenantKey, input.anchor.kind, input.anchor.id);
-        reviewId = found?.routineId;
+        const candidates = await this.findContextCandidates(ctx, actorId, input.anchor);
+        if (candidates.length === 0) {
+          throw new AppError('NOT_FOUND', 'No review you can access covers this item yet.', {
+            retryable: false,
+            nextAction: 'Start a review of this report, or ask the coordinator to add you.',
+          });
+        }
+        if (candidates.length > 1) {
+          throw new AppError('AMBIGUOUS_CONTEXT', `This item is part of ${candidates.length} reviews. Choose one.`, {
+            retryable: false,
+            nextAction: 'Pick the review you want to open.',
+            details: { candidates },
+          });
+        }
+        reviewId = candidates[0]!.reviewId;
       }
       if (!reviewId) {
         throw new AppError('NOT_FOUND', 'No live review is linked to this item or request yet.', {
@@ -1192,6 +1453,75 @@ export class SubtractService {
       const loaded = await this.loadRoutine(ctx, 'LIVE', reviewId, actorId);
       const view = await this.assembleReviewView({ ctx, ...loaded, actorId });
       return { data: view, meta: this.buildMeta(view, correlationId) };
+    });
+  }
+
+  /**
+   * Resolves a Jira issue, project or Confluence page to the routines the actor may open: membership
+   * through captured cases, source projects, staged tasks/follow-ups and Confluence bindings — never
+   * "the most recent routine". Restricted or non-participant routines are omitted entirely.
+   */
+  private async findContextCandidates(
+    ctx: TrustedContext,
+    actorId: string,
+    anchor: { kind: 'JIRA_PROJECT' | 'JIRA_ISSUE' | 'CONFLUENCE_PAGE' | 'SAMPLE'; id: string },
+  ): Promise<Array<{ reviewId: string; title: string; state: TrialState; matchReason: string; roles: string[] }>> {
+    if (anchor.kind === 'SAMPLE') throw new AppError('VALIDATION_ERROR', 'Unsupported anchor type for live reviews.', { retryable: false });
+    const { store, tenantKey } = this.resolveStore(ctx, 'LIVE');
+    let issue: Awaited<ReturnType<WorkSource['getIssue']>> = null;
+    if (anchor.kind === 'JIRA_ISSUE') {
+      issue = await this.deps.workSource.getIssue({ actorId, issueIdOrKey: anchor.id }).catch(() => null);
+      if (!issue) return []; // No current source access: reveal nothing.
+    }
+    if (anchor.kind === 'CONFLUENCE_PAGE') {
+      if (!ctx.capabilities.confluenceConnected) return [];
+      const page = await this.deps.pageSource.getPage({ actorId, pageId: anchor.id }).catch(() => null);
+      if (!page || page.restricted) return [];
+    }
+    const out: Array<{ reviewId: string; title: string; state: TrialState; matchReason: string; roles: string[] }> = [];
+    for (const h of await store.listHeads(tenantKey)) {
+      if (h.environment !== 'LIVE') continue;
+      const v = await store.getVersion(tenantKey, h.routineId, h.activeConfigVersion);
+      if (!v) continue;
+      const cfg = v.config;
+      const participant = cfg.participants.find((p) => p.actorId === actorId);
+      if (!participant) continue;
+      let reason: string | null = null;
+      if (anchor.kind === 'JIRA_ISSUE' && issue) {
+        if (cfg.anchor?.kind === 'JIRA_ISSUE' && (cfg.anchor.id === issue.id || cfg.anchor.id === issue.key)) reason = 'Review started from this issue';
+        else if (cfg.subjects.some((x) => x.id === issue!.id)) reason = 'Captured case in this review';
+        else if (h.controlData?.actionIntents.some((a) => a.externalIssueId === issue!.id)) reason = 'Task or follow-up created by this review';
+        else if (cfg.sourceProjectKeys.includes(issue.projectKey)) reason = `Covers project ${issue.projectKey}`;
+      } else if (anchor.kind === 'JIRA_PROJECT') {
+        if (cfg.sourceProjectKeys.includes(anchor.id) || cfg.sourceProjectIds.includes(anchor.id) || cfg.anchor?.id === anchor.id) reason = `Covers project ${anchor.id}`;
+      } else if (anchor.kind === 'CONFLUENCE_PAGE') {
+        if (cfg.anchor?.kind === 'CONFLUENCE_PAGE' && cfg.anchor.id === anchor.id) reason = 'Review started from this page';
+        else if (cfg.confluenceBindings.some((b) => b.pageId === anchor.id && b.status !== 'DISMISSED')) reason = 'A passage on this page is linked to this review';
+      }
+      if (!reason) continue;
+      if (cfg.anchor && cfg.anchor.kind !== 'SAMPLE') {
+        const ok = await this.deps.workSource.canAccessAnchor({ actorId, kind: cfg.anchor.kind, id: cfg.anchor.id }).catch(() => false);
+        if (!ok) continue;
+      }
+      out.push({ reviewId: h.routineId, title: cfg.title, state: h.state, matchReason: reason, roles: participant.roles });
+    }
+    // Stable order: strongest match first, then title.
+    const rank = (r: string) => (r.startsWith('Review started') ? 0 : r.startsWith('Captured') || r.startsWith('Task') || r.startsWith('A passage') ? 1 : 2);
+    return out.sort((a, b) => rank(a.matchReason) - rank(b.matchReason) || a.title.localeCompare(b.title));
+  }
+
+  async resolveContext(ctx: TrustedContext, raw: unknown) {
+    return this.wrap(ctx, 'LIVE', async (correlationId) => {
+      const input = this.parseOrThrow(ResolveContextInputSchema, raw);
+      assertContextMatchesMode(ctx, 'LIVE');
+      await this.ensureSchemaReadyForLive('LIVE');
+      const actorId = resolveEffectiveActor(ctx, 'LIVE');
+      assertNoSampleIdInLive('LIVE', [input.anchor.id], 'anchor ID');
+      const candidates = await this.findContextCandidates(ctx, actorId, input.anchor);
+      return {
+        data: { candidates },
+        meta: { revision: 0, mode: 'LIVE', evidenceStatus: 'COMPLETE', nextActions: candidates.length ? ['openReview'] : ['createRoutine'], correlationId, now: this.deps.clock.now(), schemaReady: true },
+      };
     });
   }
 
@@ -1380,7 +1710,7 @@ export class SubtractService {
         })),
       };
 
-      const snapshot = await store.getLatestSnapshot(tenantKey, config.id);
+      const snapshot = await getPlanningSnapshot(store, tenantKey, config.id);
       const refPeriod = snapshot?.periods[0] ?? buildPeriodWindow(nowIso.slice(0, 10), addDaysLocal(nowIso.slice(0, 10), -7), { zone: nextConfig.zone, cutoff: nextConfig.cutoff, delivery: nextConfig.delivery });
       const compiled = compile(nextConfig, refPeriod, { isClose: false });
       if (!compiled.ok) {
@@ -1388,19 +1718,6 @@ export class SubtractService {
       }
       const nextPlanRes = choose(compiled.model, { maxAlternatives: 1 });
       const nextPlanHash = nextPlanRes.chosenPlan?.planHash ?? nextPlanRes.baselinePlan.planHash;
-
-      // Store immutable version first, then publish with one guarded CAS update (§10).
-      await store.saveVersion({
-        installationId: tenantKey,
-        routineId: config.id,
-        versionId: nextConfig.version,
-        configHash: digestCanonical(nextConfig),
-        schemaVersion: 1,
-        config: nextConfig,
-        createdBy: actorId,
-        createdAt: nowIso,
-        reason: input.reason,
-      });
 
       // Changing the routine invalidates pending approvals if planHash changed (§10).
       let nextState = head.state;
@@ -1414,27 +1731,25 @@ export class SubtractService {
           acceptedCommandIds: compactAcceptedCommands(head.controlData.acceptedCommandIds, input.commandId),
         };
       }
-      assertControlDataSize(nextControl);
 
-      const cas = await store.casUpdateHead({
-        installationId: tenantKey,
-        routineId: config.id,
+      const published = await this.publishVersion({
+        store,
+        tenantKey,
+        head,
+        draft: nextConfig,
+        actorId,
+        nowIso,
+        reason: input.reason,
+        correlationId,
+        operation: 'SAVE_VERSION',
         expectedRevision: input.expectedRevision,
         nextState,
+        nextControl,
         nextPlanHash,
-        nextActiveCycleId: nextState === 'NEEDS_REVIEW' ? head.activeCycleId : head.activeCycleId,
-        nextActiveConfigVersion: nextConfig.version,
-        nextControlData: nextControl,
-        nextExpiresAt: nextControl?.expiresAt ?? null,
-        nextDueAt: nextControl?.checkGateAt ?? null,
-        updatedAt: nowIso,
       });
-      if (!cas.updated || !cas.current) {
-        throw new AppError('STALE_REVISION', 'Concurrent update detected. Reload and retry.', { retryable: true });
-      }
-
-      await this.recordAudit(store, tenantKey, config.id, cas.current.revision, actorId, 'SAVE_VERSION', 'routine', input.reason, [nextPlanHash], 'OK', `Saved version ${nextConfig.version}`, correlationId, nowIso);
-      const view = await this.assembleReviewView({ ctx, store, tenantKey, head: cas.current, config: nextConfig, actorId, nowIso });
+      const cas = { current: published.head };
+      const savedConfig = published.config;
+      const view = await this.assembleReviewView({ ctx, store, tenantKey, head: cas.current, config: savedConfig, actorId, nowIso });
       return { data: view, meta: this.buildMeta(view, correlationId) };
     });
   }
@@ -1484,24 +1799,12 @@ export class SubtractService {
         ),
       };
 
-      const snapshot = await store.getLatestSnapshot(tenantKey, config.id);
+      const snapshot = await getPlanningSnapshot(store, tenantKey, config.id);
       const refPeriod = snapshot?.periods[0] ?? buildPeriodWindow(nowIso.slice(0, 10), addDaysLocal(nowIso.slice(0, 10), -7), { zone: nextConfig.zone, cutoff: nextConfig.cutoff, delivery: nextConfig.delivery });
       const compiled = compile(nextConfig, refPeriod, { isClose: false });
       if (!compiled.ok) throw new AppError('VALIDATION_ERROR', compiled.errors[0]?.message ?? 'Invalid config', { retryable: false });
       const nextPlanRes = choose(compiled.model, { maxAlternatives: 1 });
       const nextPlanHash = nextPlanRes.chosenPlan?.planHash ?? nextPlanRes.baselinePlan.planHash;
-
-      await store.saveVersion({
-        installationId: tenantKey,
-        routineId: config.id,
-        versionId: nextConfig.version,
-        configHash: digestCanonical(nextConfig),
-        schemaVersion: 1,
-        config: nextConfig,
-        createdBy: actorId,
-        createdAt: nowIso,
-        reason: `Confirmed origin of ${rule.field} (${rule.scope}) as ${input.origin}`,
-      });
 
       let nextState = head.state;
       let nextControl = head.controlData;
@@ -1513,24 +1816,14 @@ export class SubtractService {
           blockReasons: [...head.controlData.blockReasons, `Source origin changed for ${rule.scope}.${rule.field}; approvals invalidated.`],
         };
       }
-
-      const cas = await store.casUpdateHead({
-        installationId: tenantKey,
-        routineId: config.id,
-        expectedRevision: input.expectedRevision,
-        nextState,
-        nextPlanHash,
-        nextActiveCycleId: head.activeCycleId,
-        nextActiveConfigVersion: nextConfig.version,
-        nextControlData: nextControl,
-        nextExpiresAt: nextControl?.expiresAt ?? null,
-        nextDueAt: nextControl?.checkGateAt ?? null,
-        updatedAt: nowIso,
+      const published = await this.publishVersion({
+        store, tenantKey, head, draft: nextConfig, actorId, nowIso,
+        reason: `Confirmed origin of ${rule.field} (${rule.scope}) as ${input.origin}`,
+        correlationId, operation: 'CONFIRM_ORIGIN', expectedRevision: input.expectedRevision,
+        nextState, nextControl, nextPlanHash, changedScope: rule.scope,
+        summary: `Origin confirmed: ${rule.scope}.${rule.field} = ${input.origin}`,
       });
-      if (!cas.updated || !cas.current) throw new AppError('STALE_REVISION', 'Concurrent update detected.', { retryable: true });
-
-      await this.recordAudit(store, tenantKey, config.id, cas.current.revision, actorId, 'CONFIRM_ORIGIN', rule.scope, `${rule.field} -> ${input.origin}`, [nextPlanHash], 'OK', `Origin confirmed: ${rule.scope}.${rule.field} = ${input.origin}`, correlationId, nowIso);
-      const view = await this.assembleReviewView({ ctx, store, tenantKey, head: cas.current, config: nextConfig, actorId, nowIso });
+      const view = await this.assembleReviewView({ ctx, store, tenantKey, head: published.head, config: published.config, actorId, nowIso });
       return { data: view, meta: this.buildMeta(view, correlationId) };
     });
   }
@@ -1619,41 +1912,19 @@ export class SubtractService {
         throw new AppError('VALIDATION_ERROR', 'Provide discoveryLinkId, requirementId, or routeId.', { retryable: false });
       }
 
-      const snapshot = await store.getLatestSnapshot(tenantKey, config.id);
+      const snapshot = await getPlanningSnapshot(store, tenantKey, config.id);
       const refPeriod = snapshot?.periods[0] ?? buildPeriodWindow(nowIso.slice(0, 10), addDaysLocal(nowIso.slice(0, 10), -7), { zone: nextConfig.zone, cutoff: nextConfig.cutoff, delivery: nextConfig.delivery });
       const compiled = compile(nextConfig, refPeriod, { isClose: false });
       if (!compiled.ok) throw new AppError('VALIDATION_ERROR', compiled.errors[0]?.message ?? 'Invalid config', { retryable: false });
       const nextPlanHash = choose(compiled.model, { maxAlternatives: 1 }).chosenPlan?.planHash ?? head.planHash;
 
-      await store.saveVersion({
-        installationId: tenantKey,
-        routineId: config.id,
-        versionId: nextConfig.version,
-        configHash: digestCanonical(nextConfig),
-        schemaVersion: 1,
-        config: nextConfig,
-        createdBy: actorId,
-        createdAt: nowIso,
+      const published = await this.publishVersion({
+        store, tenantKey, head, draft: nextConfig, actorId, nowIso,
         reason: input.rationale ?? summary,
+        correlationId, operation: 'CONFIRM_USE', expectedRevision: input.expectedRevision,
+        nextPlanHash, changedScope: 'requirement', summary,
       });
-
-      const cas = await store.casUpdateHead({
-        installationId: tenantKey,
-        routineId: config.id,
-        expectedRevision: input.expectedRevision,
-        nextState: head.state,
-        nextPlanHash,
-        nextActiveCycleId: head.activeCycleId,
-        nextActiveConfigVersion: nextConfig.version,
-        nextControlData: head.controlData,
-        nextExpiresAt: head.expiresAt,
-        nextDueAt: head.nextDueAt,
-        updatedAt: nowIso,
-      });
-      if (!cas.updated || !cas.current) throw new AppError('STALE_REVISION', 'Concurrent update detected.', { retryable: true });
-
-      await this.recordAudit(store, tenantKey, config.id, cas.current.revision, actorId, 'CONFIRM_USE', 'requirement', input.rationale ?? '', [nextPlanHash], 'OK', summary, correlationId, nowIso);
-      const view = await this.assembleReviewView({ ctx, store, tenantKey, head: cas.current, config: nextConfig, actorId, nowIso });
+      const view = await this.assembleReviewView({ ctx, store, tenantKey, head: published.head, config: published.config, actorId, nowIso });
       return { data: view, meta: this.buildMeta(view, correlationId) };
     });
   }
@@ -1746,38 +2017,21 @@ export class SubtractService {
       }
 
       // Persist newly discovered suggested links on a new version (does not alter binding requirements).
+      let publishedRevision = head.revision;
       if (discovered.length > config.discoveryLinks.length) {
-        const nextConfig: RoutineConfig = { ...config, version: config.version + 1, discoveryLinks: discovered };
-        await store.saveVersion({
-          installationId: tenantKey,
-          routineId: config.id,
-          versionId: nextConfig.version,
-          configHash: digestCanonical(nextConfig),
-          schemaVersion: 1,
-          config: nextConfig,
-          createdBy: actorId,
-          createdAt: nowIso,
+        const nextConfig: RoutineConfig = { ...config, discoveryLinks: discovered };
+        const published = await this.publishVersion({
+          store, tenantKey, head, draft: nextConfig, actorId, nowIso,
           reason: `Discovered ${discovered.length - config.discoveryLinks.length} suggested dependency link(s)`,
+          correlationId, operation: 'DISCOVER_USES', expectedRevision: head.revision,
         });
-        await store.casUpdateHead({
-          installationId: tenantKey,
-          routineId: config.id,
-          expectedRevision: head.revision,
-          nextState: head.state,
-          nextPlanHash: head.planHash,
-          nextActiveCycleId: head.activeCycleId,
-          nextActiveConfigVersion: nextConfig.version,
-          nextControlData: head.controlData,
-          nextExpiresAt: head.expiresAt,
-          nextDueAt: head.nextDueAt,
-          updatedAt: nowIso,
-        });
+        publishedRevision = published.head.revision;
       }
 
       return {
         data: { links: discovered, partial, warnings, graphAvailable: true },
         meta: {
-          revision: head.revision + (discovered.length > config.discoveryLinks.length ? 1 : 0),
+          revision: publishedRevision,
           mode: 'LIVE',
           evidenceStatus: partial ? 'PARTIAL_ACCESS' : 'COMPLETE',
           nextActions: ['confirmUse'],
@@ -1844,6 +2098,10 @@ export class SubtractService {
         contextAfter: input.contextAfter,
         occurrenceIndex: input.occurrenceIndex,
         textFingerprint: fingerprint,
+        requirementIds: [] as string[],
+        status: 'UNBOUND' as const,
+        agreementVersion: 0,
+        history: [{ at: nowIso, actorId, action: 'SELECTED', pageVersion: page.version, note: '' }],
         boundBy: actorId,
         boundAt: nowIso,
         needsReconfirmation: false,
@@ -1852,42 +2110,129 @@ export class SubtractService {
 
       const nextConfig: RoutineConfig = {
         ...config,
-        version: config.version + 1,
         confluenceBindings: [...config.confluenceBindings, binding],
       };
-
-      await store.saveVersion({
-        installationId: tenantKey,
-        routineId: config.id,
-        versionId: nextConfig.version,
-        configHash: digestCanonical(nextConfig),
-        schemaVersion: 1,
-        config: nextConfig,
-        createdBy: actorId,
-        createdAt: nowIso,
+      const published = await this.publishVersion({
+        store, tenantKey, head, draft: nextConfig, actorId, nowIso,
         reason: `Bound Confluence page v${page.version} phrase`,
+        correlationId, operation: 'BIND_CONFLUENCE', expectedRevision: input.expectedRevision,
       });
-      const cas = await store.casUpdateHead({
-        installationId: tenantKey,
-        routineId: config.id,
-        expectedRevision: input.expectedRevision,
-        nextState: head.state,
-        nextPlanHash: head.planHash,
-        nextActiveCycleId: head.activeCycleId,
-        nextActiveConfigVersion: nextConfig.version,
-        nextControlData: head.controlData,
-        nextExpiresAt: head.expiresAt,
-        nextDueAt: head.nextDueAt,
-        updatedAt: nowIso,
-      });
-      if (!cas.updated || !cas.current) throw new AppError('STALE_REVISION', 'Concurrent update detected.', { retryable: true });
-
+      const cas = { current: published.head };
       const pricing = price({ config: nextConfig, startDate: nowIso.slice(0, 10), count: 4 });
       return {
         data: { binding, occurrenceCount: occurrences.length, pricing },
         meta: { revision: cas.current.revision, mode: input.mode, evidenceStatus: 'COMPLETE', nextActions: ['confirmUse'], correlationId, now: nowIso, schemaReady: true },
       };
     });
+  }
+
+  /** Finalizes a capture: verify, publish the snapshot only when complete, keep the prior complete one otherwise. */
+  private async completeCapture(params: {
+    store: TrialStore;
+    tenantKey: string;
+    head: RoutineHeadRow;
+    config: RoutineConfig;
+    actorId: string;
+    job: JobCheckpoint;
+    nowIso: string;
+    correlationId: string;
+  }): Promise<{ job: JobCheckpoint; finalized: Awaited<ReturnType<typeof finalizeCapture>>; revision: number }> {
+    const { store, tenantKey, head, config, actorId, nowIso, correlationId } = params;
+    const c = params.job.capture!;
+    const finalized = await finalizeCapture({
+      store,
+      workSource: this.deps.workSource,
+      tenantKey,
+      actorId,
+      config,
+      job: params.job,
+      periodKey: params.job.periodKey ?? nowIso.slice(0, 10),
+      nowIso,
+    });
+    // Persist the attempt (any completeness) so its status is visible; planning reads the latest COMPLETE one.
+    await store.saveSnapshot(tenantKey, finalized.snapshot);
+    if (finalized.worklogs.length > 0) {
+      for (const wl of finalized.worklogs) {
+        await store.saveEffortEntry(tenantKey, {
+          id: makeOpaqueId('eff'),
+          routineId: config.id,
+          cycleKey: params.job.periodKey ?? nowIso.slice(0, 10),
+          sourceKey: `jira-worklog:${wl.worklogId}`,
+          actorId: wl.authorId,
+          role: 'PRODUCER',
+          phase: 'BASELINE_ESTIMATE',
+          category: 'OBSERVED',
+          minutes: Math.round(wl.timeSpentSeconds / 60),
+          // Only the authenticated Jira adapter assigns VERIFIED_WORKLOG.
+          evidenceQuality: wl.restricted ? 'UNCONFIRMED' : 'VERIFIED_WORKLOG',
+          note: wl.restricted ? 'Restricted worklog; confirm with the producer' : 'Imported from Jira worklog',
+          recordedAt: wl.startedAt,
+        });
+      }
+    }
+    const job: JobCheckpoint = {
+      ...params.job,
+      status: finalized.completeness === 'COMPLETE' ? 'COMPLETED' : finalized.completeness === 'PARTIAL_ACCESS' ? 'PARTIAL' : 'FAILED',
+      snapshotId: finalized.snapshot.snapshotId,
+      processedCount: finalized.populationCount,
+      capture: {
+        ...c,
+        phase: 'DONE',
+        completeness: finalized.emptyConfirmed ? 'EMPTY' : finalized.completeness,
+        reasons: finalized.reasons,
+      },
+      updatedAt: nowIso,
+    };
+    await store.saveJobCheckpoint(tenantKey, job);
+    let revision = head.revision;
+    const participant = requireParticipant(config, actorId);
+    if (finalized.completeness === 'COMPLETE' && hasRole(participant, 'COORDINATOR')) {
+      const published = await this.publishVersion({
+        store,
+        tenantKey,
+        head,
+        draft: { ...config, subjects: finalized.subjects },
+        actorId,
+        nowIso,
+        reason: `Captured ${finalized.populationCount} Jira item(s) and ${finalized.eventCount} change(s)`,
+        correlationId,
+        operation: 'CAPTURE',
+        expectedRevision: head.revision,
+      });
+      revision = published.head.revision;
+    }
+    return { job, finalized, revision };
+  }
+
+  private captureResponse(job: JobCheckpoint, revision: number, nowIso: string, correlationId: string, finalized?: Awaited<ReturnType<typeof finalizeCapture>>) {
+    const c = job.capture!;
+    const done = c.phase === 'DONE';
+    const completeness = finalized?.completeness ?? (done ? (c.completeness === 'EMPTY' ? 'COMPLETE' : c.completeness) : 'PENDING') ?? 'PENDING';
+    return {
+      data: {
+        checkpoint: job,
+        captureId: c.captureId,
+        done,
+        snapshotId: job.snapshotId ?? null,
+        completeness,
+        emptyConfirmed: c.completeness === 'EMPTY',
+        processedCount: finalized?.populationCount ?? c.counts.issues,
+        eventCount: finalized?.eventCount ?? c.counts.events,
+        progress: { phase: c.phase, issuePages: c.issuePage, changelogPages: c.changelogPart, worklogPages: c.worklogPart, counts: c.counts, expectedTotal: c.expectedTotal },
+        missingReasons: finalized?.reasons ?? c.reasons,
+        warnings: finalized?.warnings ?? [],
+        lastError: job.lastError ?? null,
+      },
+      meta: {
+        revision,
+        mode: 'LIVE' as const,
+        evidenceStatus: (done ? (completeness as CommandResultMeta['evidenceStatus']) : 'PENDING') as CommandResultMeta['evidenceStatus'],
+        nextActions: done ? ['rehearse'] : ['continueCapture', 'cancelCapture'],
+        correlationId,
+        now: nowIso,
+        schemaReady: true,
+      },
+    };
   }
 
   async capturePage(ctx: TrustedContext, raw: unknown) {
@@ -1903,235 +2248,73 @@ export class SubtractService {
           nextAction: 'Map status, date, and scope fields and confirm the preview.',
         });
       }
-
+      // Constrain the selection to the routine's authorized sources.
       const projectKeys = input.projectKeys ?? config.sourceProjectKeys;
-      const perms = await this.deps.workSource.checkPermissions({
-        actorId,
-        projectKeys,
-        permissions: ['BROWSE_PROJECTS'],
-      });
+      const outside = projectKeys.filter((k) => !config.sourceProjectKeys.includes(k));
+      if (outside.length > 0) {
+        throw new AppError('ACCESS_REQUIRED', 'Capture is limited to the projects this review covers.', { retryable: false });
+      }
+      const perms = await this.deps.workSource.checkPermissions({ actorId, projectKeys, permissions: ['BROWSE_PROJECTS'] });
       if (perms.denied.length > 0) {
         throw new AppError('ACCESS_REQUIRED', `Missing required Jira permission(s): ${perms.denied.join(', ')}.`, { retryable: false });
       }
-
-      const mappedFields = [
-        config.fieldMap.statusFieldId,
-        config.fieldMap.trackedDateFieldId,
-        config.fieldMap.scopeFieldId,
-        ...(config.fieldMap.customerKeyFieldId ? [config.fieldMap.customerKeyFieldId] : []),
-      ];
-
-      const page = await this.deps.workSource.searchIssuesPage({
-        actorId,
-        projectKeys,
-        explicitIssueIds: input.explicitIssueIds,
-        fields: mappedFields,
-        nextPageToken: input.cursor ?? null,
-        maxResults: 50,
-      });
-
-      const issueIds = page.issues.filter((i) => !i.restricted).map((i) => i.id);
-      const deniedIds = page.issues.filter((i) => i.restricted).map((i) => i.id);
-
-      const allEvents: EventRecord[] = [];
-      const missingIds: string[] = [];
-      const clDeniedIds: string[] = [...deniedIds];
-      const seenClTokens = new Set<string>();
-      let clToken: string | null = null;
-
-      if (issueIds.length > 0) {
-        // Bounded chunk pagination of bulk changelogs.
-        for (let guard = 0; guard < 10; guard++) {
-          const cl = await this.deps.workSource.bulkFetchChangelogs({
-            actorId,
-            issueIds,
-            fieldIds: [config.fieldMap.statusFieldId, config.fieldMap.trackedDateFieldId],
-            nextPageToken: clToken,
-          });
-          allEvents.push(...cl.events);
-          missingIds.push(...cl.missingIssueIds);
-          clDeniedIds.push(...cl.deniedIssueIds);
-          if (!cl.nextPageToken) {
-            clToken = null;
-            break;
-          }
-          if (seenClTokens.has(cl.nextPageToken)) {
-            throw new AppError('PARTIAL_SOURCE', 'Repeated changelog pagination cursor detected; capture stopped to avoid an infinite loop.', {
-              retryable: true,
-              nextAction: 'Retry capture or inspect Jira changelog API health.',
-            });
-          }
-          seenClTokens.add(cl.nextPageToken);
-          clToken = cl.nextPageToken;
-        }
-      }
-
-      if (input.includeWorklogs) {
-        for (const id of issueIds) {
-          const logs = await this.deps.workSource.getWorklogs({ actorId, issueId: id });
-          for (const wl of logs) {
-            await store.saveEffortEntry(tenantKey, {
-              id: makeOpaqueId('eff'),
-              routineId: config.id,
-              cycleKey: input.periodKey,
-              sourceKey: `jira-worklog:${wl.worklogId}`,
-              actorId: wl.authorId,
-              role: 'PRODUCER',
-              phase: 'BASELINE_ESTIMATE',
-              category: 'OBSERVED',
-              minutes: Math.round(wl.timeSpentSeconds / 60),
-              evidenceQuality: wl.restricted ? 'UNCONFIRMED' : 'VERIFIED_WORKLOG',
-              note: wl.restricted ? 'Restricted worklog; confirm with producer' : 'Imported from Jira worklog',
-              recordedAt: wl.startedAt,
-            });
-          }
-        }
-      }
-
-      const currentValues: Record<string, Record<string, string | null>> = {};
-      const subjects: Subject[] = [];
-      for (const iss of page.issues) {
-        if (iss.restricted) continue;
-        currentValues[iss.id] = {
-          [config.fieldMap.statusFieldId]: iss.fields[config.fieldMap.statusFieldId] ?? null,
-          [config.fieldMap.trackedDateFieldId]: iss.fields[config.fieldMap.trackedDateFieldId] ?? null,
-        };
-        const rawScope = iss.fields[config.fieldMap.scopeFieldId] ?? config.scopes[0]?.id ?? 'default';
-        subjects.push({
-          id: iss.id,
-          key: iss.key,
-          label: iss.summary || iss.key,
-          scope: config.scopes.some((s) => s.id === rawScope) ? rawScope : config.scopes[0]?.id ?? 'default',
-          permittedReference: iss.key,
-          metadata: { projectKey: iss.projectKey },
-        });
-      }
-
-      const periodWin = buildPeriodWindow(input.periodKey, addDaysLocal(input.periodKey, -7), {
-        zone: config.zone,
-        cutoff: config.cutoff,
-        delivery: config.delivery,
-        closeRule: config.closeRule,
-      });
-
-      const changelogComplete = clToken === null && missingIds.length === 0 && clDeniedIds.length === 0;
-      const missingReasons: string[] = [];
-      if (clToken !== null) missingReasons.push('Changelog pagination truncated at invocation chunk limit; continue capture.');
-      if (missingIds.length > 0) missingReasons.push(`${missingIds.length} issue(s) missing from bulk changelog response.`);
-      if (clDeniedIds.length > 0) missingReasons.push(`${clDeniedIds.length} issue(s) denied by source permissions.`);
-
-      const derived = deriveBaselineFromChangelog({
-        currentValues,
-        events: allEvents,
-        targetAsOf: periodWin.previousCutoff,
-        changelogComplete,
-        missingReasons,
-        valueTypes: { [config.fieldMap.trackedDateFieldId]: 'DATE' },
-      });
-
-      const completeness: SnapshotPayload['completeness'] =
-        clDeniedIds.length > 0
-          ? 'PARTIAL_ACCESS'
-          : !page.isLast || clToken !== null
-            ? 'PENDING'
-            : derived.complete
-              ? 'COMPLETE'
-              : 'INCOMPLETE';
-
-      const snapshotId = makeOpaqueId('snap');
-      const snapshot: SnapshotPayload = {
-        snapshotId,
-        routineId: config.id,
-        periodKey: input.periodKey,
-        sourceRevision: page.sourceRevision,
-        accessScope: actorId,
-        completeness,
-        digest: digestCanonical({ sourceRevision: page.sourceRevision, ids: issueIds.sort(), evIds: allEvents.map((e) => e.id).sort() }),
-        baseline: {
-          asOf: derived.asOf,
-          values: derived.values,
-          source: 'REVERSED_CHANGELOG',
-          complete: derived.complete,
-          missingReasons: derived.missingReasons,
-        },
-        events: allEvents,
-        responses: [],
-        periods: [periodWin],
-        periodSpecs: [
-          {
-            ...periodWin,
-            frozenPopulation: issueIds.sort(),
-            populationConfirmed: page.isLast && clDeniedIds.length === 0 && missingIds.length === 0,
-            sourceCursors: page.nextPageToken ? { issues: page.nextPageToken } : {},
-            completeness,
-            missingReasons: derived.missingReasons,
-            missingSubjectIds: [...new Set([...missingIds, ...clDeniedIds])].sort(),
-          },
-        ],
-        createdAt: nowIso,
-      };
-      await store.saveSnapshot(tenantKey, snapshot);
-
+      const fm = config.fieldMap;
+      const fieldIds = [fm.statusFieldId, fm.trackedDateFieldId, fm.scopeFieldId, ...(fm.customerKeyFieldId ? [fm.customerKeyFieldId] : [])];
+      const explicitIssueIds = input.explicitIssueIds ?? [];
+      const historyWeeks = input.historyWeeks ?? 1;
+      const captureId = makeOpaqueId('cap');
       const job: JobCheckpoint = {
-        jobId: makeOpaqueId('cap'),
+        jobId: captureId,
         routineId: config.id,
         routineVersion: config.version,
         type: 'CAPTURE_HISTORY',
         ownerActorId: actorId,
         periodKey: input.periodKey,
-        status: page.isLast && completeness === 'COMPLETE' ? 'COMPLETED' : completeness === 'PARTIAL_ACCESS' ? 'PARTIAL' : 'IN_PROGRESS',
-        processedCount: issueIds.length,
-        totalCount: page.total,
-        cursor: page.nextPageToken,
-        seenCursors: page.nextPageToken ? [page.nextPageToken] : [],
-        snapshotId,
+        status: 'IN_PROGRESS',
+        processedCount: 0,
+        cursor: null,
+        seenCursors: [],
         retryCount: 0,
-        expiresAt: new Date(Date.parse(nowIso) + 3_600_000).toISOString(),
+        expiresAt: new Date(Date.parse(nowIso) + 24 * 3_600_000).toISOString(),
         updatedAt: nowIso,
-      };
-      await store.saveJobCheckpoint(tenantKey, job);
-
-      // Update subjects on config if newly captured and coordinator.
-      if (subjects.length > 0 && (config.coordinatorId === actorId || hasRole(requireParticipant(config, actorId), 'COORDINATOR'))) {
-        const nextConfig: RoutineConfig = { ...config, version: config.version + 1, subjects };
-        await store.saveVersion({
-          installationId: tenantKey,
-          routineId: config.id,
-          versionId: nextConfig.version,
-          configHash: digestCanonical(nextConfig),
-          schemaVersion: 1,
-          config: nextConfig,
-          createdBy: actorId,
-          createdAt: nowIso,
-          reason: `Captured ${subjects.length} live Jira items (${completeness})`,
-        });
-        await store.casUpdateHead({
-          installationId: tenantKey,
-          routineId: config.id,
-          expectedRevision: head.revision,
-          nextState: completeness === 'COMPLETE' ? head.state : 'NEEDS_REVIEW',
-          nextPlanHash: head.planHash,
-          nextActiveCycleId: head.activeCycleId,
-          nextActiveConfigVersion: nextConfig.version,
-          nextControlData: head.controlData,
-          nextExpiresAt: head.expiresAt,
-          nextDueAt: head.nextDueAt,
-          updatedAt: nowIso,
-        });
-      }
-
-      return {
-        data: { snapshotId, completeness, processedCount: issueIds.length, eventCount: allEvents.length, missingReasons: derived.missingReasons, checkpoint: job },
-        meta: {
-          revision: head.revision + 1,
-          mode: 'LIVE',
-          evidenceStatus: completeness,
-          nextActions: job.cursor ? ['continueCapture'] : ['rehearse'],
-          correlationId,
-          now: nowIso,
-          schemaReady: true,
+        capture: {
+          captureId,
+          queryDigest: buildCaptureQueryDigest({ projectKeys, explicitIssueIds, fieldIds, historyWeeks }),
+          projectKeys,
+          explicitIssueIds,
+          fieldIds,
+          changelogFieldIds: [fm.statusFieldId, fm.trackedDateFieldId, fm.scopeFieldId],
+          historyWeeks,
+          boundaryAt: nowIso,
+          includeWorklogs: input.includeWorklogs,
+          phase: 'ISSUES',
+          issuePage: 0,
+          issueCursor: null,
+          issuesDone: false,
+          changelogPart: 0,
+          changelogCursor: null,
+          pendingChangelogIssueIds: [],
+          worklogPart: 0,
+          pendingWorklogIssueIds: [],
+          seenChangelogCursors: [],
+          expectedTotal: null,
+          counts: { issues: 0, restricted: 0, managedExcluded: 0, events: 0, worklogs: 0 },
+          reasons: [],
         },
       };
+      await store.saveJobCheckpoint(tenantKey, job);
+      const t0 = Date.now();
+      let next = await runCaptureSteps({ store, workSource: this.deps.workSource, tenantKey, actorId, config, job, nowIso });
+      let revision = head.revision;
+      let finalized: Awaited<ReturnType<typeof finalizeCapture>> | undefined;
+      if (next.capture?.phase === 'FINALIZE') {
+        const done = await this.completeCapture({ store, tenantKey, head, config, actorId, job: next, nowIso, correlationId });
+        next = done.job;
+        revision = done.revision;
+        finalized = done.finalized;
+      }
+      logOperation('capture.start', { correlationId, ms: Date.now() - t0, pages: next.capture?.issuePage ?? 0, items: next.capture?.counts.issues ?? 0, retries: next.retryCount });
+      return this.captureResponse(next, revision, nowIso, correlationId, finalized);
     });
   }
 
@@ -2140,53 +2323,38 @@ export class SubtractService {
       const input = this.parseOrThrow(ContinueCaptureInputSchema, raw);
       const actorId = resolveEffectiveActor(ctx, 'LIVE');
       const { store, tenantKey, head, config, nowIso } = await this.loadRoutine(ctx, 'LIVE', input.reviewId, actorId);
+      requireParticipant(config, actorId);
       const job = await store.getJobCheckpoint(tenantKey, input.jobId);
-      if (!job || job.routineId !== config.id) {
+      if (!job || job.routineId !== config.id || !job.capture) {
         throw new AppError('NOT_FOUND', 'Capture checkpoint not found.', { retryable: false });
       }
       if (job.ownerActorId !== actorId) {
-        throw new AppError('ACCESS_REQUIRED', 'Only the actor who initiated this capture can resume it.', { retryable: false });
+        throw new AppError('ACCESS_REQUIRED', 'Only the person who started this capture can resume it.', { retryable: false });
       }
-      if (job.routineVersion !== config.version && job.status === 'STALE') {
-        throw new AppError('STALE_REVISION', 'Source changed during capture; restart capture from the beginning.', { retryable: true });
+      // The original query must still be within the routine's authorized selection.
+      if (job.capture.projectKeys.some((k) => !config.sourceProjectKeys.includes(k))) {
+        throw new AppError('ACCESS_REQUIRED', 'This capture covers projects the review no longer includes. Start a new capture.', { retryable: false });
       }
-      if (!job.cursor) {
-        return {
-          data: { checkpoint: job, done: true, addedIssues: 0 },
-          meta: { revision: head.revision, mode: 'LIVE', evidenceStatus: 'COMPLETE', nextActions: ['rehearse'], correlationId, now: nowIso, schemaReady: true },
-        };
+      if (input.cancel) {
+        const cancelled: JobCheckpoint = { ...job, status: 'STALE', capture: { ...job.capture, phase: 'CANCELLED', reasons: [...job.capture.reasons, 'Cancelled by the person who started it.'] }, updatedAt: nowIso };
+        await store.saveJobCheckpoint(tenantKey, cancelled);
+        return this.captureResponse(cancelled, head.revision, nowIso, correlationId);
       }
-      const prevSnap = job.snapshotId ? await store.getLatestSnapshot(tenantKey, config.id, job.periodKey) : null;
-      const nextPage = await this.deps.workSource.searchIssuesPage({
-        actorId,
-        projectKeys: config.sourceProjectKeys,
-        fields: [config.fieldMap.statusFieldId, config.fieldMap.trackedDateFieldId, config.fieldMap.scopeFieldId],
-        nextPageToken: job.cursor,
-        maxResults: 50,
-      });
-      if (prevSnap && nextPage.sourceRevision !== prevSnap.sourceRevision) {
-        await store.saveJobCheckpoint(tenantKey, { ...job, status: 'STALE', lastError: 'Source changed mid-capture; restart required.', updatedAt: nowIso });
-        throw new AppError('STALE_REVISION', 'Jira source revision changed during capture. Snapshot invalidated; recapture from start.', {
-          retryable: true,
-          nextAction: 'Start a fresh capture.',
-        });
+      if (job.capture.phase === 'DONE' || job.capture.phase === 'CANCELLED') {
+        return this.captureResponse(job, head.revision, nowIso, correlationId);
       }
-      if (nextPage.nextPageToken && job.seenCursors.includes(nextPage.nextPageToken)) {
-        throw new AppError('PARTIAL_SOURCE', 'Repeated page cursor detected during resumable capture.', { retryable: true });
+      const t0 = Date.now();
+      let next = job.capture.phase === 'FINALIZE' ? job : await runCaptureSteps({ store, workSource: this.deps.workSource, tenantKey, actorId, config, job, nowIso });
+      let revision = head.revision;
+      let finalized: Awaited<ReturnType<typeof finalizeCapture>> | undefined;
+      if (next.capture?.phase === 'FINALIZE') {
+        const done = await this.completeCapture({ store, tenantKey, head, config, actorId, job: next, nowIso, correlationId });
+        next = done.job;
+        revision = done.revision;
+        finalized = done.finalized;
       }
-      const updatedJob: JobCheckpoint = {
-        ...job,
-        processedCount: job.processedCount + nextPage.issues.length,
-        cursor: nextPage.nextPageToken,
-        seenCursors: nextPage.nextPageToken ? [...job.seenCursors, nextPage.nextPageToken] : job.seenCursors,
-        status: nextPage.isLast ? 'COMPLETED' : 'IN_PROGRESS',
-        updatedAt: nowIso,
-      };
-      await store.saveJobCheckpoint(tenantKey, updatedJob);
-      return {
-        data: { checkpoint: updatedJob, done: nextPage.isLast, addedIssues: nextPage.issues.length },
-        meta: { revision: head.revision, mode: 'LIVE', evidenceStatus: nextPage.isLast ? 'COMPLETE' : 'PENDING', nextActions: nextPage.isLast ? ['rehearse'] : ['continueCapture'], correlationId, now: nowIso, schemaReady: true },
-      };
+      logOperation('capture.resume', { correlationId, ms: Date.now() - t0, pages: next.capture?.issuePage ?? 0, items: next.capture?.counts.issues ?? 0, retries: next.retryCount });
+      return this.captureResponse(next, revision, nowIso, correlationId, finalized);
     });
   }
 
@@ -2200,7 +2368,7 @@ export class SubtractService {
 
       let frozenRunId: string | undefined;
       if (input.freezeRun) {
-        const snapshot = await loaded.store.getLatestSnapshot(loaded.tenantKey, loaded.config.id);
+        const snapshot = await getPlanningSnapshot(loaded.store, loaded.tenantKey, loaded.config.id);
         const plan = view.planResult.chosenPlan ?? view.planResult.baselinePlan;
         const rep = view.chosenReplay ?? view.naiveReplay;
         frozenRunId = makeOpaqueId('run');
@@ -2438,7 +2606,7 @@ export class SubtractService {
 
       // Expiry is immediately at delivery deadline (no silent renewal!).
       const expiresAt = periodWin.deliveryDeadline;
-      const snapshot = await store.getLatestSnapshot(tenantKey, config.id);
+      const snapshot = await getPlanningSnapshot(store, tenantKey, config.id);
       const needsParallel = input.startInParallel || !snapshot || snapshot.completeness !== 'COMPLETE';
       const nextState: TrialState = needsParallel ? 'PARALLEL' : 'AWAITING_APPROVAL';
 
@@ -2469,6 +2637,8 @@ export class SubtractService {
         parallelPassed: parallelPassed || !needsParallel,
         confirmedCaseIds: {},
         restoredScopes: [],
+        failedStepIds: [],
+        recoveryLog: [],
         escalated: false,
         flaggedConcerns: [],
         acceptedCommandIds: [input.commandId],
@@ -2695,41 +2865,63 @@ export class SubtractService {
     nowIso: string;
   }): Promise<ActionIntent> {
     const { store, tenantKey, routineId, cycleKey, intent, writer, workSource, actorId, nowIso } = params;
-    const existing = await store.getActionByEffectKey(tenantKey, intent.effectKey);
-    if (existing && (existing.status === 'VERIFIED' || existing.status === 'UNCERTAIN' || existing.status === 'DISPATCHED')) {
-      return existing;
-    }
 
-    // Check create metadata first (§10).
+    // Validate current target state BEFORE reserving: project metadata and assignee eligibility.
     const meta = await workSource.getCreateMeta({
       actorId,
       projectKey: intent.projectKey,
       issueTypeId: intent.issueTypeId,
     });
-    if (meta.requiredFields.some((f) => !['summary', 'issuetype', 'project', 'description', 'assignee', 'duedate', 'labels'].includes(f.toLowerCase()))) {
+    const supported = ['summary', 'issuetype', 'project', 'description', 'assignee', 'duedate', 'labels', 'reporter'];
+    const unsupported = meta.requiredFields.filter((f) => !supported.includes(f.toLowerCase()));
+    const assigneeBlocked =
+      intent.assigneeId !== null &&
+      Array.isArray(meta.assignableAccountIds) &&
+      meta.assignableAccountIds.length > 0 &&
+      !meta.assignableAccountIds.includes(intent.assigneeId);
+    if (unsupported.length > 0 || assigneeBlocked) {
       const failed: ActionIntent = {
         ...intent,
         status: 'FAILED',
-        attempts: intent.attempts + 1,
+        attempts: intent.attempts,
         lastAttemptAt: nowIso,
-        errorCode: 'FIELD_UNMAPPED',
-        errorMessage: `Target project requires unsupported field(s): ${meta.requiredFields.join(', ')}.`,
+        errorCode: unsupported.length > 0 ? 'FIELD_UNMAPPED' : 'ACCESS_REQUIRED',
+        errorMessage:
+          unsupported.length > 0
+            ? `Target project requires field(s) SUBTRACT cannot set: ${unsupported.join(', ')}. Ask a Jira admin to add defaults or choose another issue type.`
+            : 'The selected assignee cannot be assigned issues in the target project. Choose an assignable person.',
       };
-      await store.upsertAction(tenantKey, routineId, cycleKey, failed, nowIso);
-      return failed;
+      // Record the block without reserving the effect for creation.
+      const claimFailed = await store.claimAction(tenantKey, routineId, cycleKey, failed, nowIso);
+      if (!claimFailed.claimed && claimFailed.current.status === 'FAILED') {
+        await store.transitionAction(tenantKey, routineId, cycleKey, 'FAILED', failed, nowIso);
+        return failed;
+      }
+      return claimFailed.current;
     }
 
-    // Claim DISPATCHED before calling Jira!
+    // Durable reservation BEFORE dispatch (R09): only the winning claim may create work.
     const claimed: ActionIntent = {
       ...intent,
       status: 'DISPATCHED',
       attempts: intent.attempts + 1,
       lastAttemptAt: nowIso,
+      errorCode: undefined,
+      errorMessage: undefined,
     };
-    await store.upsertAction(tenantKey, routineId, cycleKey, claimed, nowIso);
+    const claim = await store.claimAction(tenantKey, routineId, cycleKey, claimed, nowIso);
+    if (!claim.claimed) {
+      const cur = claim.current;
+      // A previously FAILED effect that the operator confirmed safe may be re-dispatched, guarded by status CAS.
+      if (cur.status !== 'FAILED' || cur.externalIssueId) return cur;
+      const reclaimed: ActionIntent = { ...cur, ...claimed, attempts: cur.attempts + 1, externalIssueId: undefined, externalIssueKey: undefined };
+      const won = await store.transitionAction(tenantKey, routineId, cycleKey, 'FAILED', reclaimed, nowIso);
+      if (!won) return (await store.getActionByEffectKey(tenantKey, intent.effectKey)) ?? cur;
+    }
 
+    let created: { id: string; key: string };
     try {
-      const created = await writer.createIssue({
+      created = await writer.createIssue({
         actorId,
         projectKey: intent.projectKey,
         // Use the project-valid type resolved by create metadata (team-managed projects have their own IDs).
@@ -2740,61 +2932,156 @@ export class SubtractService {
         dueDate: meta.allowsDueDate ? intent.dueDate : undefined,
         labels: meta.allowsLabels ? [intent.correlationMarker, 'subtract-managed'] : [],
       });
+    } catch (err) {
+      // Timeout / lost response / crash after dispatch => UNCERTAIN (never auto-create a second time!).
+      const msg = err instanceof Error ? err.message : 'Write outcome uncertain';
+      const definite = err instanceof AppError && (err.code === 'ACCESS_REQUIRED' || err.code === 'VALIDATION_ERROR');
+      const next: ActionIntent = {
+        ...claimed,
+        status: definite ? 'FAILED' : 'UNCERTAIN',
+        errorCode: definite ? (err as AppError).code : 'WRITE_UNCERTAIN',
+        errorMessage: definite
+          ? msg
+          : 'Jira did not confirm the write. Reconcile using the stored marker before retrying; SUBTRACT never issues a blind duplicate create.',
+      };
+      await store.upsertAction(tenantKey, routineId, cycleKey, next, nowIso);
+      return next;
+    }
 
-      // Read back to verify expected project, marker, and assignee (§10).
-      const readBack = await workSource.getIssue({ actorId, issueIdOrKey: created.id });
-      const markerOk = !meta.allowsLabels || (readBack?.labels.includes(intent.correlationMarker) ?? false);
-      const projectOk = readBack?.projectKey === intent.projectKey;
+    // Save the created issue ID immediately, before any further call can fail.
+    const createdRec: ActionIntent = {
+      ...claimed,
+      status: 'UNCERTAIN',
+      externalIssueId: created.id,
+      externalIssueKey: created.key,
+      creation: { createdAt: nowIso },
+      errorCode: 'VERIFYING',
+      errorMessage: 'Created; verifying project, marker, assignee, due date and link.',
+    };
+    await store.upsertAction(tenantKey, routineId, cycleKey, createdRec, nowIso);
 
-      if (!readBack || !markerOk || !projectOk) {
-        const uncertain: ActionIntent = {
-          ...claimed,
-          status: 'UNCERTAIN',
-          externalIssueId: created.id,
-          externalIssueKey: created.key,
-          errorCode: 'WRITE_UNCERTAIN',
-          errorMessage: 'Issue created but read-back verification could not confirm project/marker.',
-        };
-        await store.upsertAction(tenantKey, routineId, cycleKey, uncertain, nowIso);
-        return uncertain;
-      }
-
+    try {
+      let linkResult: { linked: boolean; reason?: string } | null = null;
       if (intent.linkToIssueId) {
-        await writer.linkIssues({
+        linkResult = await writer.linkIssues({
           actorId,
           inwardIssueId: created.id,
           outwardIssueId: intent.linkToIssueId,
           linkType: 'Relates',
         });
       }
-
+      // Read back required project, marker, assignee, deadline and relationship (§10).
+      const readBack = await workSource.getIssue({ actorId, issueIdOrKey: created.id });
+      const problems: string[] = [];
+      if (!readBack) problems.push('the issue could not be read back');
+      else {
+        if (readBack.projectKey !== intent.projectKey) problems.push(`project is ${readBack.projectKey}, expected ${intent.projectKey}`);
+        if (meta.allowsLabels && !readBack.labels.includes(intent.correlationMarker)) problems.push('correlation marker is missing');
+        if (meta.allowsAssignee && intent.assigneeId && readBack.assigneeId !== intent.assigneeId) problems.push('assignee was not set');
+        if (meta.allowsDueDate && intent.dueDate && readBack.fields.duedate !== undefined && readBack.fields.duedate !== intent.dueDate) problems.push('due date was not set');
+        if (intent.linkToIssueId && (linkResult?.linked === false || !readBack.links.includes(intent.linkToIssueId))) {
+          problems.push(`required link to the source issue was not created${linkResult?.reason ? ` (${linkResult.reason})` : ''}`);
+        }
+      }
+      const linkState = intent.linkToIssueId
+        ? { required: true, linked: Boolean(readBack?.links.includes(intent.linkToIssueId)) && linkResult?.linked !== false }
+        : { required: false, linked: false };
+      if (problems.length > 0) {
+        const blocked: ActionIntent = {
+          ...createdRec,
+          status: 'UNCERTAIN',
+          link: linkState,
+          errorCode: 'READ_BACK_MISMATCH',
+          errorMessage: `Created ${created.key}, but ${problems.join('; ')}. Fix it in Jira or reconcile before activation.`,
+        };
+        await store.upsertAction(tenantKey, routineId, cycleKey, blocked, nowIso);
+        return blocked;
+      }
       const verified: ActionIntent = {
-        ...claimed,
+        ...createdRec,
         status: 'VERIFIED',
-        externalIssueId: readBack.id,
-        externalIssueKey: readBack.key,
+        externalIssueId: readBack!.id,
+        externalIssueKey: readBack!.key,
         verifiedAt: nowIso,
+        link: linkState,
         errorCode: undefined,
         errorMessage: undefined,
       };
       await store.upsertAction(tenantKey, routineId, cycleKey, verified, nowIso);
       return verified;
-    } catch (err) {
-      // Timeout / lost response / crash after dispatch => UNCERTAIN (never auto-create a second time!).
-      const msg = err instanceof Error ? err.message : 'Write outcome uncertain';
-      const isDefinitePreDispatchFailure =
-        err instanceof AppError && (err.code === 'ACCESS_REQUIRED' || err.code === 'VALIDATION_ERROR');
-      const next: ActionIntent = {
-        ...claimed,
-        status: isDefinitePreDispatchFailure ? 'FAILED' : 'UNCERTAIN',
-        errorCode: isDefinitePreDispatchFailure ? err.code : 'WRITE_UNCERTAIN',
-        errorMessage: isDefinitePreDispatchFailure
-          ? msg
-          : 'Write dispatch did not confirm completion. Reconcile before retrying; do not issue a blind duplicate create.',
+    } catch {
+      const uncertain: ActionIntent = {
+        ...createdRec,
+        status: 'UNCERTAIN',
+        errorCode: 'WRITE_UNCERTAIN',
+        errorMessage: `Created ${created.key}; link or read-back did not complete. Reconcile before activation.`,
       };
-      await store.upsertAction(tenantKey, routineId, cycleKey, next, nowIso);
-      return next;
+      await store.upsertAction(tenantKey, routineId, cycleKey, uncertain, nowIso);
+      return uncertain;
     }
+  }
+
+  /**
+   * The action store is the source of truth for external effects. Merges stored records for these
+   * effect keys into the head's journal with a bounded CAS retry, so a lost head race can never hide
+   * work that was actually created (R09).
+   */
+  private async mergeStoredActions(params: {
+    store: TrialStore;
+    tenantKey: string;
+    routineId: string;
+    effectKeys: string[];
+    expectedRevision: number;
+    expectedPlanHash: string;
+    commandId: string;
+    nextState: (current: RoutineHeadRow) => TrialState;
+    allowedStates: TrialState[];
+    nowIso: string;
+  }): Promise<RoutineHeadRow> {
+    const { store, tenantKey, routineId } = params;
+    let expected = params.expectedRevision;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const head = await store.getHead(tenantKey, routineId);
+      if (!head || !head.controlData) throw new AppError('NOT_FOUND', 'Trial disappeared while saving results.', { retryable: false });
+      if (attempt > 0) {
+        // Only retry against a head that is still the same plan and a compatible state.
+        if (head.planHash !== params.expectedPlanHash || !params.allowedStates.includes(head.state)) break;
+        expected = head.revision;
+      }
+      const byEffect = new Map(head.controlData.actionIntents.map((a) => [a.effectKey, a]));
+      for (const k of params.effectKeys) {
+        const rec = await store.getActionByEffectKey(tenantKey, k);
+        if (rec) byEffect.set(k, rec);
+      }
+      const nextControl: TrialControlData = {
+        ...head.controlData,
+        actionIntents: [...byEffect.values()],
+        acceptedCommandIds: compactAcceptedCommands(head.controlData.acceptedCommandIds, params.commandId),
+      };
+      assertControlDataSize(nextControl);
+      const cas = await store.casUpdateHead({
+        installationId: tenantKey,
+        routineId,
+        expectedRevision: expected,
+        expectedPlanHash: params.expectedPlanHash,
+        nextState: params.nextState(head),
+        nextPlanHash: head.planHash,
+        nextActiveCycleId: head.activeCycleId,
+        nextControlData: nextControl,
+        nextExpiresAt: head.expiresAt,
+        nextDueAt: head.nextDueAt,
+        updatedAt: params.nowIso,
+      });
+      if (cas.updated && cas.current) return cas.current;
+      if (attempt === 0 && cas.current && cas.current.revision !== params.expectedRevision) {
+        // A concurrent command moved the head first; this command still owns its own effects.
+        continue;
+      }
+    }
+    throw new AppError('STALE_REVISION', 'Another update was recorded at the same time. Your Jira work was saved; reload to see it.', {
+      retryable: true,
+      nextAction: 'Reload the review. Created issues are kept and shown with their IDs.',
+    });
   }
 
   async stageTrial(ctx: TrustedContext, raw: unknown) {
@@ -2887,36 +3174,20 @@ export class SubtractService {
         results.push(res);
       }
 
-      // Merge with any previously persisted intents.
-      const byEffect = new Map(trial.actionIntents.map((a) => [a.effectKey, a]));
-      for (const r of results) byEffect.set(r.effectKey, r);
-
-      const nextControl: TrialControlData = {
-        ...trial,
-        instructionsValid: false, // Never grant skip authority during staging!
-        actionIntents: [...byEffect.values()],
-        acceptedCommandIds: compactAcceptedCommands(trial.acceptedCommandIds, input.commandId),
-      };
-      assertControlDataSize(nextControl);
-
-      const cas = await store.casUpdateHead({
-        installationId: tenantKey,
+      // Persist results by merging from the action store (source of truth) into the journal (R09).
+      const merged = await this.mergeStoredActions({
+        store,
+        tenantKey,
         routineId: config.id,
+        effectKeys: planned.map((p) => p.effectKey),
         expectedRevision: input.expectedRevision,
         expectedPlanHash: input.planHash,
-        nextState: 'STAGING',
-        nextPlanHash: head.planHash,
-        nextActiveCycleId: head.activeCycleId,
-        nextControlData: nextControl,
-        nextExpiresAt: head.expiresAt,
-        nextDueAt: head.nextDueAt,
-        updatedAt: nowIso,
+        commandId: input.commandId,
+        nextState: () => 'STAGING',
+        allowedStates: ['AWAITING_APPROVAL', 'STAGING'],
+        nowIso,
       });
-      if (!cas.updated || !cas.current) {
-        throw new AppError('STALE_REVISION', 'Concurrent update while persisting staged tasks; reload to see verified IDs.', {
-          retryable: true,
-        });
-      }
+      const cas = { current: merged };
 
       const anyUncertain = results.some((r) => r.status === 'UNCERTAIN');
       await this.recordAudit(store, tenantKey, config.id, cas.current.revision, actorId, 'STAGE_TRIAL', trial.cycleKey, 'Staged replacement tasks', [input.planHash], anyUncertain ? 'UNCERTAIN' : 'OK', `Staged ${results.length} task(s)`, correlationId, nowIso);
@@ -2943,7 +3214,7 @@ export class SubtractService {
 
       const requiredStaged = this.buildStagingIntents(tenantKey, config, trial);
       for (const reqIntent of requiredStaged) {
-        const rec = trial.actionIntents.find((a) => a.effectKey === reqIntent.effectKey);
+        const rec = (await store.getActionByEffectKey(tenantKey, reqIntent.effectKey)) ?? trial.actionIntents.find((a) => a.effectKey === reqIntent.effectKey);
         if (!rec || rec.status !== 'VERIFIED') {
           throw new AppError(
             'APPROVAL_BLOCKED',
@@ -3027,9 +3298,14 @@ export class SubtractService {
             : { ...a, acknowledgedAt: nowIso }
           : a,
       );
+      const ackScope = trial.instructionAcks[idx]!.scope;
       const nextControl: TrialControlData = {
         ...trial,
         instructionAcks: nextAcks,
+        recoveryLog:
+          input.isResume && ackScope
+            ? [...trial.recoveryLog, { scope: ackScope, fact: 'WORK_RESUMED' as const, at: nowIso, by: actorId, reason: '' }]
+            : trial.recoveryLog,
         acceptedCommandIds: compactAcceptedCommands(trial.acceptedCommandIds, input.commandId),
       };
       const cas = await store.casUpdateHead({
@@ -3085,22 +3361,62 @@ export class SubtractService {
       }
 
       const trial = head.controlData;
-      const coveredThrough = input.coveredThrough ?? trial?.periodWindow.cutoff ?? nowIso;
+      // Bind to the active occurrence or an explicitly captured historical period — never implicitly to the newest snapshot.
+      const snapshotForBinding = await getPlanningSnapshot(store, tenantKey, config.id);
+      const knownPeriod =
+        (trial && trial.cycleKey === input.periodKey ? trial.periodWindow : undefined) ??
+        snapshotForBinding?.periods.find((p) => p.key === input.periodKey);
+      if (!knownPeriod) {
+        throw new AppError('VALIDATION_ERROR', `No active cycle or captured period ${input.periodKey} exists for this review.`, {
+          retryable: false,
+          nextAction: 'Answer for the current cycle shown in SUBTRACT.',
+        });
+      }
+      // Coverage is bounded by what the server has observed: never past "now" (R11).
+      const requestedThrough = input.coveredThrough ?? knownPeriod.cutoff;
+      const coveredThrough = Date.parse(requestedThrough) > Date.parse(nowIso) ? nowIso : requestedThrough;
+      const sourceEvidenceAt =
+        input.sourceEvidenceAt && Date.parse(input.sourceEvidenceAt) <= Date.parse(nowIso) ? input.sourceEvidenceAt : coveredThrough;
+
+      // A group confirmation requires an explicit review of the whole scoped list; otherwise it is an item draft.
+      const scopedIds = config.subjects.filter((x) => x.scope === input.scope).map((x) => x.id);
+      const reviewed = new Set(input.reviewedSubjectIds ?? []);
+      const reviewedAll = scopedIds.every((id) => reviewed.has(id));
+      const confirmation: TargetedResponse['confirmation'] =
+        input.confirmation === 'ITEM_DRAFT' || (!reviewedAll && scopedIds.length > 0) ? 'ITEM_DRAFT' : 'GROUP_CONFIRMED';
+      if (input.confirmation === 'GROUP_CONFIRMED' && confirmation === 'ITEM_DRAFT') {
+        throw new AppError('VALIDATION_ERROR', `Review every ${scopeDef.label} case before confirming the whole list (${reviewed.size}/${scopedIds.length} reviewed).`, {
+          retryable: false,
+          nextAction: 'Open the scoped list, review each case, then confirm.',
+        });
+      }
+      // Item drafts merge with earlier drafts so one click on a single issue never erases another case.
+      const prior = (await store.listResponses(tenantKey, config.id, input.periodKey)).filter(
+        (r) => r.scope === input.scope && (r.obligationId ?? '*') === (input.obligationId ?? '*'),
+      );
+      const latestPrior = prior[prior.length - 1];
+      let subjectIds = input.kind === 'ITEMS' ? [...new Set(input.subjectIds)].sort() : [];
+      if (confirmation === 'ITEM_DRAFT' && latestPrior?.confirmation === 'ITEM_DRAFT' && latestPrior.kind === 'ITEMS') {
+        subjectIds = [...new Set([...latestPrior.subjectIds, ...subjectIds])].sort();
+      }
       const response: TargetedResponse = {
-        id: `resp-${input.periodKey}-${input.scope}-${makeOpaqueId('r').slice(2, 8)}`,
+        id: `resp-${input.periodKey}-${input.scope}-${makeOpaqueId('r').slice(2, 10)}`,
         periodKey: input.periodKey,
         scope: input.scope,
         obligationId: input.obligationId,
         expectedRespondent: scopeDef.ownerId ?? actorId,
         submittedBy: actorId,
-        kind: input.kind,
-        subjectIds: input.kind === 'ITEMS' ? [...new Set(input.subjectIds)].sort() : [],
-        coveredFrom: trial?.periodWindow.previousCutoff,
+        kind: confirmation === 'ITEM_DRAFT' && subjectIds.length > 0 ? 'ITEMS' : input.kind,
+        subjectIds,
+        coveredFrom: knownPeriod.previousCutoff,
         coveredThrough,
         submittedAt: nowIso,
-        sourceEvidenceAt: input.sourceEvidenceAt ?? coveredThrough,
+        sourceEvidenceAt,
         evidencePointer: input.evidencePointer,
         isFixtureDefault: false,
+        confirmation,
+        reviewedSubjectIds: [...reviewed].filter((id) => scopedIds.includes(id)).sort(),
+        supersedesId: latestPrior?.id,
       };
       await store.saveResponse(tenantKey, config.id, response);
 
@@ -3175,6 +3491,120 @@ export class SubtractService {
     });
   }
 
+  /**
+   * Builds the exact follow-up payloads for a cycle and a set of cases. Used for both preview and
+   * commit so a commit can only dispatch what was previewed (same actor, revision, plan, cases, payload).
+   */
+  private buildFollowUpPreview(params: {
+    tenantKey: string;
+    config: RoutineConfig;
+    head: RoutineHeadRow;
+    actorId: string;
+    cycleKey: string;
+    obligationId: string;
+    subjectIds: string[];
+    assigneeBySubject?: Record<string, string>;
+    mode: EnvironmentMode;
+    nowIso: string;
+    existing: Map<string, ActionIntent>;
+  }): { previews: ActionPreviewItem[]; intents: ActionIntent[]; previewId: string } {
+    const { tenantKey, config, head, cycleKey, obligationId, mode } = params;
+    const projectKey = config.targetProjectKey ?? config.sourceProjectKeys[0] ?? 'PROJ';
+    const issueTypeId = config.targetIssueTypeId ?? '10001';
+    const defaultAssignee = config.participants.find((p) => p.roles.includes('RECIPIENT'))?.actorId ?? config.coordinatorId;
+    const targetDisclosure = 'SHARED_SUMMARY' as const;
+    const previews: ActionPreviewItem[] = [];
+    const intents: ActionIntent[] = [];
+    const ob = config.obligations.find((o) => o.id === obligationId);
+    if (!ob) throw new AppError('NOT_FOUND', `Obligation ${obligationId} not found.`, { retryable: false });
+
+    for (const sid of [...new Set(params.subjectIds)].sort()) {
+      const subj = config.subjects.find((x) => x.id === sid);
+      if (!subj) throw new AppError('NOT_FOUND', 'A selected case is not part of this review.', { retryable: false });
+      const eff = buildEffectKey({
+        installationId: tenantKey,
+        routineId: config.id,
+        cycleKey,
+        operation: 'CREATE_FOLLOW_UP',
+        obligationId,
+        subjectOrScope: sid,
+      });
+      const existing = params.existing.get(eff);
+      const assigneeId = params.assigneeBySubject?.[sid] ?? existing?.assigneeId ?? defaultAssignee;
+      if (!config.participants.some((p) => p.actorId === assigneeId)) {
+        throw new AppError('VALIDATION_ERROR', 'The selected assignee is not a participant in this review.', { retryable: false });
+      }
+      const assignee = config.participants.find((p) => p.actorId === assigneeId);
+      const rule = config.sourceRules.find((r) => r.scope === subj.scope && r.isPrivateSource);
+      const sourceDisc = rule ? ('SCOPE_ONLY' as const) : ('SHARED_SUMMARY' as const);
+      const common = strictestDisclosure([sourceDisc, targetDisclosure]);
+      const broader = isAudienceBroaderThanSource(sourceDisc, 'PUBLIC_PROJECT');
+      const summary = broader
+        ? `[SUBTRACT] Follow-up review: ${subj.permittedReference} (${cycleKey})`
+        : `[SUBTRACT] Follow-up: ${subj.label} (${subj.permittedReference})`;
+      const description = `${ob.label} for ${subj.permittedReference} in cycle ${cycleKey}. No private account notes are included. Contacting the customer is a separate human step; SUBTRACT never contacts customers. Open the review in SUBTRACT to see why this case needs action.`;
+      const dueDate = head.controlData?.periodWindow.localDate ?? params.nowIso.slice(0, 10);
+      const marker = buildCorrelationMarker(config.correlationLabelPrefix, eff);
+      const linkToIssueId = isSampleIdentifier(subj.id) || mode === 'SAMPLE' ? undefined : subj.id;
+      previews.push({
+        actionId: buildActionId(eff),
+        effectKey: eff,
+        kind: 'CREATE_FOLLOW_UP',
+        projectKey,
+        issueTypeId,
+        summary,
+        description,
+        assigneeId,
+        assigneeName: assignee?.displayName ?? assigneeId,
+        audience: [projectKey],
+        disclosureLevel: common,
+        dueDate,
+        correlationMarker: marker,
+        alreadyExists: Boolean(existing?.externalIssueId),
+        existingIssueKey: existing?.externalIssueKey,
+        subjectId: sid,
+        scope: subj.scope,
+        warnings: [
+          ...(broader ? ['A neutral title is used because the target project audience may be broader than the source scope.'] : []),
+          ...(linkToIssueId ? [`Will link to ${subj.permittedReference}.`] : []),
+          'Customer contact is never automatic; the assignee acknowledges and confirms contact separately.',
+        ],
+      });
+      intents.push(
+        existing ?? {
+          actionId: buildActionId(eff),
+          effectKey: eff,
+          kind: 'CREATE_FOLLOW_UP',
+          obligationId,
+          subjectId: subj.id,
+          scope: subj.scope,
+          projectKey,
+          issueTypeId,
+          summary,
+          description,
+          assigneeId,
+          dueDate,
+          correlationMarker: marker,
+          disclosureLevel: common,
+          linkToIssueId,
+          status: 'PENDING',
+          attempts: 0,
+          candidateMatches: [],
+        },
+      );
+    }
+    const previewId = digestCanonical({
+      actor: params.actorId,
+      tenant: tenantKey,
+      routine: config.id,
+      revision: head.revision,
+      cycleKey,
+      planHash: head.controlData?.planHash ?? head.planHash,
+      items: previews.map((p) => ({ e: p.effectKey, a: p.assigneeId, s: p.summary, d: p.dueDate, x: p.description, k: p.projectKey })),
+    }).slice(0, 40);
+    return { previews, intents, previewId };
+  }
+
   async previewActions(ctx: TrustedContext, raw: unknown) {
     const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'LIVE' ? 'LIVE' : 'SAMPLE';
     return this.wrap(ctx, preMode, async (correlationId) => {
@@ -3185,63 +3615,13 @@ export class SubtractService {
       if (!hasRole(participant, 'COORDINATOR', 'RECIPIENT')) {
         throw new AppError('ACCESS_REQUIRED', 'Only a coordinator or approved recipient can preview follow-up actions.', { retryable: false });
       }
-
-      const projectKey = config.targetProjectKey ?? config.sourceProjectKeys[0] ?? 'PROJ';
-      const issueTypeId = config.targetIssueTypeId ?? '10001';
-      const defaultAssignee = config.participants.find((p) => p.roles.includes('RECIPIENT'))?.actorId ?? config.coordinatorId;
-      const targetDisclosure = 'SHARED_SUMMARY' as const;
-      const previews: ActionPreviewItem[] = [];
-
-      for (const sid of [...new Set(input.subjectIds)].sort()) {
-        const subj = config.subjects.find((s) => s.id === sid);
-        if (!subj) throw new AppError('NOT_FOUND', `Subject ${sid} not found.`, { retryable: false });
-        const eff = buildEffectKey({
-          installationId: tenantKey,
-          routineId: config.id,
-          cycleKey: input.cycleKey,
-          operation: 'CREATE_FOLLOW_UP',
-          obligationId: input.obligationId,
-          subjectOrScope: sid,
-        });
-        const existing = await store.getActionByEffectKey(tenantKey, eff);
-        const assigneeId = input.assigneeBySubject?.[sid] ?? defaultAssignee;
-        const assignee = config.participants.find((p) => p.actorId === assigneeId);
-
-        // Compute common approved disclosure level (§9.3).
-        const rule = config.sourceRules.find((r) => r.scope === subj.scope && r.isPrivateSource);
-        const sourceDisc = rule ? 'SCOPE_ONLY' as const : 'SHARED_SUMMARY' as const;
-        const common = strictestDisclosure([sourceDisc, targetDisclosure]);
-        const broader = isAudienceBroaderThanSource(sourceDisc, 'PUBLIC_PROJECT');
-
-        previews.push({
-          actionId: buildActionId(eff),
-          effectKey: eff,
-          kind: 'CREATE_FOLLOW_UP',
-          projectKey,
-          issueTypeId,
-          summary: broader
-            ? `[SUBTRACT] Follow-up review: ${subj.permittedReference} (${input.cycleKey})`
-            : `[SUBTRACT] Follow-up: ${subj.label} (${subj.permittedReference})`,
-          description: `Authorized follow-up for ${subj.permittedReference} (${input.obligationId}, cycle ${input.cycleKey}). No private account notes included. Actual customer contact requires separate human confirmation. Review: ?reviewId=${encodeURIComponent(config.id)}`,
-          assigneeId,
-          assigneeName: assignee?.displayName ?? assigneeId,
-          audience: [projectKey],
-          disclosureLevel: common,
-          dueDate: head.controlData?.periodWindow.localDate ?? nowIso.slice(0, 10),
-          correlationMarker: buildCorrelationMarker(config.correlationLabelPrefix, eff),
-          alreadyExists: Boolean(existing?.status === 'VERIFIED'),
-          existingIssueKey: existing?.externalIssueKey,
-          subjectId: sid,
-          scope: subj.scope,
-          warnings: [
-            ...(broader ? ['Neutral title used because target project audience may be broader than source scope.'] : []),
-            'Customer contact is never automatic; assignee must acknowledge and confirm separately.',
-          ],
-        });
-      }
-
+      const existing = new Map((await store.listActions(tenantKey, config.id, input.cycleKey)).map((a) => [a.effectKey, a]));
+      const built = this.buildFollowUpPreview({
+        tenantKey, config, head, actorId, cycleKey: input.cycleKey, obligationId: input.obligationId,
+        subjectIds: input.subjectIds, assigneeBySubject: input.assigneeBySubject, mode: input.mode, nowIso, existing,
+      });
       return {
-        data: { previews },
+        data: { previews: built.previews, previewId: built.previewId, revision: head.revision },
         meta: { revision: head.revision, mode: input.mode, evidenceStatus: 'COMPLETE', nextActions: ['commitActions'], correlationId, now: nowIso, schemaReady: true },
       };
     });
@@ -3258,89 +3638,72 @@ export class SubtractService {
         throw new AppError('ACCESS_REQUIRED', 'Only an approved reviewer can create follow-up work.', { retryable: false });
       }
       const trial = head.controlData;
-      if (!trial || (head.state !== 'EVALUATING' && head.state !== 'ACTIVE' && head.state !== 'REVIEWING_OUTCOME')) {
+      if (!trial || (head.state !== 'EVALUATING' && head.state !== 'ACTIVE' && head.state !== 'REVIEWING_OUTCOME' && head.state !== 'RECOVERING' && head.state !== 'EXPIRED')) {
         throw new AppError('INVALID_TRANSITION', `Cannot commit follow-up actions in state ${head.state}.`, { retryable: false });
       }
       if (trial.planHash !== input.planHash) {
         throw new AppError('PLAN_HASH_MISMATCH', 'Plan hash mismatch; reload before committing follow-ups.', { retryable: false });
+      }
+      if (trial.cycleKey !== input.cycleKey) {
+        throw new AppError('PREVIEW_STALE', 'The preview was for a different cycle. Preview again.', { retryable: false });
       }
       if (trial.acceptedCommandIds.includes(input.commandId)) {
         const view = await this.assembleReviewView({ ctx, store, tenantKey, head, config, actorId, nowIso });
         return { data: view, meta: this.buildMeta(view, correlationId) };
       }
 
-      const workSource = await this.getWorkSource(ctx, input.mode);
-      const writer = await this.getWorkWriter(ctx, input.mode);
-      const projectKey = config.targetProjectKey ?? config.sourceProjectKeys[0] ?? 'PROJ';
-      const issueTypeId = config.targetIssueTypeId ?? '10001';
-      const defaultAssignee = config.participants.find((p) => p.roles.includes('RECIPIENT'))?.actorId ?? config.coordinatorId;
-
-      const byEffect = new Map(trial.actionIntents.map((a) => [a.effectKey, a]));
-
-      for (const effKey of [...new Set(input.effectKeys)]) {
+      // Recompute the exact preview server-side; reject stale, missing, expanded or altered selections.
+      const effectKeys = [...new Set(input.effectKeys)];
+      const groups = new Map<string, string[]>();
+      for (const effKey of effectKeys) {
         const parts = effKey.split('|');
-        const obligationId = parts[4] === 'none' ? undefined : parts[4];
-        const subjectId = parts[5];
-        const subj = config.subjects.find((s) => s.id === subjectId);
-        if (!subj) throw new AppError('VALIDATION_ERROR', `Invalid effect key subject: ${String(subjectId)}`, { retryable: false });
-        const intent: ActionIntent = byEffect.get(effKey) ?? {
-          actionId: buildActionId(effKey),
-          effectKey: effKey,
-          kind: 'CREATE_FOLLOW_UP',
-          obligationId,
-          subjectId: subj.id,
-          scope: subj.scope,
-          projectKey,
-          issueTypeId,
-          summary: `[SUBTRACT] Follow-up review: ${subj.permittedReference} (${input.cycleKey})`,
-          description: `Authorized follow-up for ${subj.permittedReference} (${obligationId ?? 'follow-up'}, cycle ${input.cycleKey}). No private notes included. Actual customer contact requires separate human confirmation. Review: ?reviewId=${encodeURIComponent(config.id)}`,
-          assigneeId: input.assigneeBySubject?.[subj.id] ?? defaultAssignee,
-          dueDate: trial.periodWindow.localDate,
-          correlationMarker: buildCorrelationMarker(config.correlationLabelPrefix, effKey),
-          disclosureLevel: 'SHARED_SUMMARY',
-          linkToIssueId: isSampleIdentifier(subj.id) || input.mode === 'SAMPLE' ? undefined : subj.id,
-          status: 'PENDING',
-          attempts: 0,
-          candidateMatches: [],
-        };
-        const result = await this.dispatchAndVerifyIntent({
-          store,
-          tenantKey,
-          routineId: config.id,
-          cycleKey: trial.cycleKey,
-          intent,
-          writer,
-          workSource,
-          actorId,
-          nowIso,
+        if (parts[0] !== tenantKey || parts[1] !== config.id || parts[2] !== trial.cycleKey || parts[3] !== 'CREATE_FOLLOW_UP') {
+          throw new AppError('VALIDATION_ERROR', 'A selected follow-up does not belong to this review cycle.', { retryable: false });
+        }
+        const ob = parts[4] ?? 'none';
+        groups.set(ob, [...(groups.get(ob) ?? []), parts[5] ?? '']);
+      }
+      if (groups.size !== 1) {
+        throw new AppError('VALIDATION_ERROR', 'Commit one obligation at a time, exactly as previewed.', { retryable: false });
+      }
+      const [[obligationId, subjectIds]] = [...groups.entries()] as [[string, string[]]];
+      const existing = new Map((await store.listActions(tenantKey, config.id, trial.cycleKey)).map((a) => [a.effectKey, a]));
+      const built = this.buildFollowUpPreview({
+        tenantKey, config, head: { ...head, revision: input.previewRevision ?? head.revision }, actorId, cycleKey: trial.cycleKey, obligationId,
+        subjectIds, assigneeBySubject: input.assigneeBySubject, mode: input.mode, nowIso, existing,
+      });
+      if (input.previewId && input.previewId !== built.previewId) {
+        throw new AppError('PREVIEW_STALE', 'Something changed since the preview (assignee, wording, cases or revision). Review the new preview before creating work.', {
+          retryable: false,
+          nextAction: 'Preview again and confirm the exact items.',
         });
-        byEffect.set(effKey, result);
+      }
+      if (input.mode === 'LIVE' && !input.previewId) {
+        throw new AppError('PREVIEW_REQUIRED', 'Preview the exact follow-ups before creating Jira work.', { retryable: false });
       }
 
-      const nextControl: TrialControlData = {
-        ...trial,
-        actionIntents: [...byEffect.values()],
-        acceptedCommandIds: compactAcceptedCommands(trial.acceptedCommandIds, input.commandId),
-      };
-      assertControlDataSize(nextControl);
-
-      const cas = await store.casUpdateHead({
-        installationId: tenantKey,
+      const workSource = await this.getWorkSource(ctx, input.mode);
+      const writer = await this.getWorkWriter(ctx, input.mode);
+      for (const intent of built.intents) {
+        await this.dispatchAndVerifyIntent({
+          store, tenantKey, routineId: config.id, cycleKey: trial.cycleKey,
+          intent: { ...intent, previewId: built.previewId }, writer, workSource, actorId, nowIso,
+        });
+      }
+      const merged = await this.mergeStoredActions({
+        store,
+        tenantKey,
         routineId: config.id,
+        effectKeys,
         expectedRevision: input.expectedRevision,
         expectedPlanHash: input.planHash,
-        nextState: 'REVIEWING_OUTCOME',
-        nextPlanHash: head.planHash,
-        nextActiveCycleId: head.activeCycleId,
-        nextControlData: nextControl,
-        nextExpiresAt: head.expiresAt,
-        nextDueAt: head.nextDueAt,
-        updatedAt: nowIso,
+        commandId: input.commandId,
+        nextState: (cur) => (cur.state === 'EVALUATING' || cur.state === 'ACTIVE' ? 'REVIEWING_OUTCOME' : cur.state),
+        allowedStates: ['EVALUATING', 'ACTIVE', 'REVIEWING_OUTCOME', 'RECOVERING', 'EXPIRED'],
+        nowIso,
       });
-      if (!cas.updated || !cas.current) throw new AppError('STALE_REVISION', 'Concurrent update detected.', { retryable: true });
-
-      await this.recordAudit(store, tenantKey, config.id, cas.current.revision, actorId, 'COMMIT_ACTIONS', trial.cycleKey, `Committed ${input.effectKeys.length} follow-up(s)`, [input.planHash], 'OK', `Created/verified follow-ups`, correlationId, nowIso);
-      const view = await this.assembleReviewView({ ctx, store, tenantKey, head: cas.current, config, actorId, nowIso });
+      await this.recordAudit(store, tenantKey, config.id, merged.revision, actorId, 'COMMIT_ACTIONS', trial.cycleKey, `Committed ${effectKeys.length} follow-up(s)`, [input.planHash, built.previewId], 'OK', 'Created/verified follow-ups', correlationId, nowIso);
+      const view = await this.assembleReviewView({ ctx, store, tenantKey, head: merged, config, actorId, nowIso });
       return { data: view, meta: this.buildMeta(view, correlationId) };
     });
   }
@@ -3482,7 +3845,20 @@ export class SubtractService {
       const trial = head.controlData;
       if (!trial) throw new AppError('NOT_FOUND', 'No trial to restore.', { retryable: false });
 
-      const targetScopes = input.scopes && input.scopes.length > 0 ? input.scopes : config.scopes.map((s) => s.id);
+      // A failed shared dependency revokes every group that relied on it; a local failure keeps independent groups.
+      const failedStepIds = [...new Set([...trial.failedStepIds, ...(input.failedStepIds ?? [])])];
+      for (const sid of input.failedStepIds ?? []) {
+        if (!config.steps.some((st) => st.id === sid)) throw new AppError('NOT_FOUND', 'Unknown step reported as failed.', { retryable: false });
+      }
+      const sharedAffected = [...scopesAffectedByFailedSteps(config, { ...trial, failedStepIds })];
+      const explicit = input.scopes ?? [];
+      for (const sc of explicit) {
+        if (!config.scopes.some((x) => x.id === sc)) throw new AppError('NOT_FOUND', 'Unknown group.', { retryable: false });
+      }
+      const targetScopes =
+        explicit.length > 0 || sharedAffected.length > 0
+          ? [...new Set([...explicit, ...sharedAffected])]
+          : config.scopes.map((s) => s.id);
       const isFullRestore = targetScopes.length >= config.scopes.length;
       const rec = this.computeRecoveryForPlan(config, trial.periodWindow, trial.modeByScope, trial.selectedChoices.delivery, nowIso, targetScopes);
 
@@ -3516,6 +3892,13 @@ export class SubtractService {
         instructionsValid: !isFullRestore && nextRevoked.length < config.scopes.length,
         instructionsRevokedScopes: nextRevoked,
         restoredScopes: nextRestored,
+        failedStepIds,
+        recoveryLog: [
+          ...trial.recoveryLog,
+          ...targetScopes
+            .filter((sc) => !trial.restoredScopes.includes(sc))
+            .map((sc) => ({ scope: sc, fact: 'INSTRUCTION_REVOKED' as const, at: nowIso, by: actorId, reason: input.reason.slice(0, 500) })),
+        ],
         recoveryReason: `${input.reason}${transitionWarnings.length ? ` (${transitionWarnings.join(' ')})` : ''}`,
         escalated: rec.escalate,
         escalationReason: rec.escalate ? rec.reasons.join(' ') : undefined,

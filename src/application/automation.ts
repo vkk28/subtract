@@ -1,5 +1,7 @@
 import { AutomationModeInputSchema, type AutomationMode } from '@subtract/contracts';
+import { resolveOccurrenceDate } from '@subtract/engine';
 import type { TrustedContext } from './context';
+import { resolveInstruction } from './instructions';
 import type { ServiceDependencies } from './ports';
 
 export interface AutomationModeResult {
@@ -9,14 +11,18 @@ export interface AutomationModeResult {
   cycleKey: string | null;
   expiresAt: string | null;
   verified: boolean;
+  /** When this answer was computed. A rule must call the action again before relying on a reduction later. */
+  checkedAt: string | null;
 }
 
+/** Generic answer for any caller who lacks authority: never reveals whether the routine or group exists. */
+const GENERIC_REASON = 'No verified reduction is available to this rule; do the original work.';
+
 /**
- * Opt-in Automation action (§9.4): returns a typed `mode` smart value of
- * `FULL`, `CHECK`, or `SKIP` from a fresh, verified trial state.
- *
- * ALWAYS fails safe to `FULL` (never throws to halt a rule) when the plan is
- * absent, stale, unauthenticated, expired, revoked, unverified, or uncertain.
+ * Opt-in Automation action (§14): returns `FULL`, `CHECK` or `SKIP` from the same server resolver
+ * every SUBTRACT surface uses. It re-reads current authority on every call and fails safe to an
+ * unverified `FULL` (never throws to halt a rule) when anything is absent, stale, unauthorized,
+ * expired, revoked, unverified or uncertain.
  */
 export async function handleCheckAutomationMode(
   deps: ServiceDependencies,
@@ -24,6 +30,7 @@ export async function handleCheckAutomationMode(
   rawInput: unknown,
   opts?: { allowSample?: boolean },
 ): Promise<AutomationModeResult> {
+  const nowIso = deps.clock.now();
   const failSafe = (reason: string): AutomationModeResult => ({
     mode: 'FULL',
     reason,
@@ -31,80 +38,55 @@ export async function handleCheckAutomationMode(
     cycleKey: null,
     expiresAt: null,
     verified: false,
+    checkedAt: nowIso,
   });
 
   try {
-    if (!ctx.installationId) {
-      return failSafe('Missing trusted installation context; defaulting to FULL.');
-    }
-    if (!ctx.isAuthenticated && !opts?.allowSample) {
-      return failSafe('Unauthenticated rule invocation; defaulting to FULL.');
-    }
+    if (!ctx.installationId) return failSafe(GENERIC_REASON);
+    if (!ctx.isAuthenticated && !opts?.allowSample) return failSafe(GENERIC_REASON);
     const parsed = AutomationModeInputSchema.safeParse(rawInput ?? {});
     if (!parsed.success || !parsed.data.reviewId || !parsed.data.region) {
-      return failSafe('Missing required reviewId or region configuration; defaulting to FULL.');
+      return failSafe('The rule is missing its saved review or group configuration; do the original work.');
     }
-    const { reviewId, occurrence, region } = parsed.data;
+    const { reviewId, region } = parsed.data;
     if (!opts?.allowSample && (reviewId.startsWith('sample:') || reviewId.startsWith('sample-'))) {
-      return failSafe('Sample review ID is not valid for live automation; defaulting to FULL.');
+      return failSafe(GENERIC_REASON);
     }
 
     const store = opts?.allowSample && deps.sampleStore ? deps.sampleStore : deps.store;
     const head = await store.getHead(ctx.installationId, reviewId);
-    if (!head || !head.controlData) {
-      return failSafe('No active verified trial exists for this review; defaulting to FULL.');
+    if (!head) return failSafe(GENERIC_REASON);
+    const version = await store.getVersion(ctx.installationId, reviewId, head.activeConfigVersion);
+    if (!version) return failSafe(GENERIC_REASON);
+    const config = version.config;
+
+    // Authorization at the data boundary: participant in this routine with current source access.
+    if (!opts?.allowSample) {
+      const actorId = ctx.actorId;
+      if (!actorId || !config.participants.some((p) => p.actorId === actorId)) return failSafe(GENERIC_REASON);
+      if (config.anchor && config.anchor.kind !== 'SAMPLE') {
+        const ok = await deps.workSource.canAccessAnchor({ actorId, kind: config.anchor.kind, id: config.anchor.id }).catch(() => false);
+        if (!ok) return failSafe(GENERIC_REASON);
+      }
+      if (!config.scopes.some((s) => s.id === region)) return failSafe(GENERIC_REASON);
     }
 
-    const trial = head.controlData;
-    const nowIso = deps.clock.now();
-    const nowMs = Date.parse(nowIso);
-
-    if (head.state !== 'ACTIVE') {
-      return failSafe(`Trial state is ${head.state} (not ACTIVE); defaulting to FULL.`);
-    }
-    if (!trial.instructionsValid) {
-      return failSafe('Cycle instruction authority is revoked or inactive; defaulting to FULL.');
-    }
-    if (Date.parse(trial.expiresAt) <= nowMs) {
-      return failSafe(`Trial authority expired at ${trial.expiresAt}; defaulting to FULL.`);
-    }
-    if (occurrence && occurrence !== trial.cycleKey) {
-      return failSafe(`Requested occurrence ${occurrence} does not match active cycle ${trial.cycleKey}; defaulting to FULL.`);
-    }
-    if (trial.planHash !== head.planHash || !trial.planHash) {
-      return failSafe('Trial plan hash mismatch (stale state); defaulting to FULL.');
-    }
-    if (trial.instructionsRevokedScopes.includes(region) || trial.restoredScopes.includes(region)) {
-      return failSafe(`Scope ${region} has been restored to original work; defaulting to FULL.`);
-    }
-
-    // Ensure every staged replacement task is verified (no UNCERTAIN / PENDING / FAILED).
-    const stagedTasks = trial.actionIntents.filter(
-      (a) => a.kind === 'STAGE_REVIEW_TASK' || a.kind === 'STAGE_CHECK_TASK',
-    );
-    if (stagedTasks.length === 0 || stagedTasks.some((a) => a.status !== 'VERIFIED')) {
-      return failSafe('Replacement tasks are not all verified; defaulting to FULL.');
-    }
-
-    // Ensure required signatures remain intact and un-withdrawn.
-    if (trial.signatures.length === 0 || trial.signatures.some((s) => !s.signedAt || Boolean(s.withdrawnAt))) {
-      return failSafe('Required approvals are incomplete or withdrawn; defaulting to FULL.');
-    }
-
-    const mode = trial.modeByScope[region];
-    if (!mode) {
-      return failSafe(`Region "${region}" is not mapped in the active trial; defaulting to FULL.`);
-    }
-
+    // An occurrence given as any date resolves to its scheduled occurrence in the routine's calendar.
+    const occurrence = parsed.data.occurrence ? resolveOccurrenceDate(parsed.data.occurrence, config.dayOfWeek) : undefined;
+    const stored = head.controlData ? await store.listActions(ctx.installationId, reviewId, head.controlData.cycleKey) : [];
+    const resolved = resolveInstruction({ head, config, scope: region, occurrence, nowIso, storedActions: stored });
     return {
-      mode,
-      reason: `Verified active trial ${trial.cycleKey} authorizes ${mode} for ${region} until ${trial.expiresAt}.`,
-      planHash: trial.planHash,
-      cycleKey: trial.cycleKey,
-      expiresAt: trial.expiresAt,
-      verified: true,
+      mode: resolved.mode,
+      reason: resolved.verified
+        ? `${resolved.reason} Checked ${nowIso}; re-check before relying on it later.`
+        : resolved.reason,
+      planHash: resolved.verified ? resolved.planHash : null,
+      cycleKey: resolved.verified ? resolved.cycleKey : null,
+      expiresAt: resolved.verified ? resolved.expiresAt : null,
+      verified: resolved.verified && resolved.code === 'IN_FORCE',
+      checkedAt: nowIso,
     };
   } catch {
-    return failSafe('Unexpected error checking trial state; defaulting safely to FULL.');
+    return failSafe('SUBTRACT could not check the current instruction; do the original work.');
   }
 }

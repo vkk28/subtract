@@ -11,6 +11,7 @@ import type {
   TrialState,
 } from '@subtract/contracts';
 import type {
+  CapturePart,
   CasUpdateParams,
   CycleRecordRow,
   RoutineHeadRow,
@@ -156,7 +157,7 @@ export class ForgeSqlTrialStore implements TrialStore {
   }
 
   async createRoutine(head: RoutineHeadRow, version: RoutineVersionRow): Promise<void> {
-    await this.saveVersion(version);
+    await this.insertVersion(version);
     await this.exec.update(
       `INSERT IGNORE INTO routine_head (
         installation_id, routine_id, environment, revision, coordinator_id, active_config_version,
@@ -185,8 +186,8 @@ export class ForgeSqlTrialStore implements TrialStore {
     );
   }
 
-  async saveVersion(version: RoutineVersionRow): Promise<void> {
-    await this.exec.update(
+  async insertVersion(version: RoutineVersionRow): Promise<{ inserted: boolean; existingHash: string | null }> {
+    const affected = await this.exec.update(
       `INSERT IGNORE INTO routine_version (
         installation_id, routine_id, version_id, config_hash, schema_version,
         config_json, created_by, created_at, reason
@@ -203,6 +204,20 @@ export class ForgeSqlTrialStore implements TrialStore {
         version.reason.slice(0, 500),
       ],
     );
+    if (affected === 1) return { inserted: true, existingHash: null };
+    const rows = await this.exec.query<{ config_hash: string }>(
+      `SELECT config_hash FROM routine_version WHERE installation_id = ? AND routine_id = ? AND version_id = ? LIMIT 1`,
+      [version.installationId, version.routineId, version.versionId],
+    );
+    return { inserted: false, existingHash: rows[0]?.config_hash ?? null };
+  }
+
+  async getMaxVersionId(installationId: string, routineId: string): Promise<number> {
+    const rows = await this.exec.query<{ max_version: number | null }>(
+      `SELECT MAX(version_id) AS max_version FROM routine_version WHERE installation_id = ? AND routine_id = ?`,
+      [installationId, routineId],
+    );
+    return Number(rows[0]?.max_version ?? 0);
   }
 
   async getVersion(installationId: string, routineId: string, versionId: number): Promise<RoutineVersionRow | null> {
@@ -343,27 +358,36 @@ export class ForgeSqlTrialStore implements TrialStore {
   }
 
   async saveResponse(installationId: string, routineId: string, response: TargetedResponse): Promise<void> {
-    const snapId = `resp:${routineId}:${response.periodKey}:${response.scope}`;
+    // Versioned reply history (migration 011). A retry of the same response ID is idempotent.
     await this.exec.update(
-      `REPLACE INTO snapshot_part (
-        installation_id, snapshot_id, part_number, routine_id, period_key,
-        source_revision, access_scope, completeness, is_final_part, payload_digest, payload_json, created_at
-      ) VALUES (?, ?, 0, ?, ?, ?, 'response', 'COMPLETE', 1, ?, ?, ?)`,
+      `INSERT IGNORE INTO response_record (
+        installation_id, routine_id, period_key, scope_id, obligation_id, response_id, submitted_at, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         installationId,
-        snapId,
         routineId,
         response.periodKey,
         response.scope,
+        response.obligationId ?? '*',
         response.id,
+        response.submittedAt ?? '',
         JSON.stringify(response),
-        response.submittedAt ?? new Date().toISOString(),
       ],
     );
   }
 
   async listResponses(installationId: string, routineId: string, periodKey?: string): Promise<TargetedResponse[]> {
-    const rows = periodKey
+    const current = periodKey
+      ? await this.exec.query<{ payload_json: string }>(
+          `SELECT payload_json FROM response_record WHERE installation_id = ? AND routine_id = ? AND period_key = ? ORDER BY period_key, scope_id, submitted_at, response_id`,
+          [installationId, routineId, periodKey],
+        )
+      : await this.exec.query<{ payload_json: string }>(
+          `SELECT payload_json FROM response_record WHERE installation_id = ? AND routine_id = ? ORDER BY period_key, scope_id, submitted_at, response_id`,
+          [installationId, routineId],
+        );
+    // Legacy replies (pre-011) were stored as snapshot parts; keep them readable without inventing confirmations.
+    const legacy = periodKey
       ? await this.exec.query<{ payload_json: string }>(
           `SELECT payload_json FROM snapshot_part WHERE installation_id = ? AND routine_id = ? AND period_key = ? AND access_scope = 'response'`,
           [installationId, routineId, periodKey],
@@ -372,7 +396,21 @@ export class ForgeSqlTrialStore implements TrialStore {
           `SELECT payload_json FROM snapshot_part WHERE installation_id = ? AND routine_id = ? AND access_scope = 'response'`,
           [installationId, routineId],
         );
-    return rows.map((r) => JSON.parse(r.payload_json) as TargetedResponse);
+    const seen = new Set<string>();
+    const out: TargetedResponse[] = [];
+    for (const r of [...legacy, ...current]) {
+      const parsed = JSON.parse(r.payload_json) as TargetedResponse;
+      if (seen.has(parsed.id)) continue;
+      seen.add(parsed.id);
+      out.push(parsed);
+    }
+    return out.sort(
+      (a, b) =>
+        a.periodKey.localeCompare(b.periodKey) ||
+        a.scope.localeCompare(b.scope) ||
+        (a.submittedAt ?? '').localeCompare(b.submittedAt ?? '') ||
+        a.id.localeCompare(b.id),
+    );
   }
 
   async saveRun(run: RunRecord): Promise<void> {
@@ -546,6 +584,69 @@ export class ForgeSqlTrialStore implements TrialStore {
     );
   }
 
+  async claimAction(
+    installationId: string,
+    routineId: string,
+    cycleKey: string,
+    action: ActionIntent,
+    updatedAt: string,
+  ): Promise<{ claimed: boolean; current: ActionIntent }> {
+    // Conditional insert guarded by UNIQUE (installation_id, effect_key): exactly one caller wins.
+    const affected = await this.exec.update(
+      `INSERT IGNORE INTO action_record (
+        installation_id, action_id, effect_key, routine_id, cycle_key, status,
+        external_issue_id, external_issue_key, correlation_marker, attempts, last_attempt_at, payload_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        installationId,
+        action.actionId,
+        action.effectKey,
+        routineId,
+        cycleKey,
+        action.status,
+        action.externalIssueId ?? null,
+        action.externalIssueKey ?? null,
+        action.correlationMarker,
+        action.attempts,
+        action.lastAttemptAt ?? null,
+        JSON.stringify(action),
+        updatedAt,
+      ],
+    );
+    if (affected === 1) return { claimed: true, current: action };
+    const existing = await this.getActionByEffectKey(installationId, action.effectKey);
+    return { claimed: false, current: existing ?? action };
+  }
+
+  async transitionAction(
+    installationId: string,
+    routineId: string,
+    cycleKey: string,
+    expectedStatus: ActionIntent['status'],
+    next: ActionIntent,
+    updatedAt: string,
+  ): Promise<boolean> {
+    const affected = await this.exec.update(
+      `UPDATE action_record SET status = ?, external_issue_id = ?, external_issue_key = ?, attempts = ?, last_attempt_at = ?, payload_json = ?, updated_at = ?
+       WHERE installation_id = ? AND action_id = ? AND routine_id = ? AND cycle_key = ? AND status = ?`,
+      [
+        next.status,
+        next.externalIssueId ?? null,
+        next.externalIssueKey ?? null,
+        next.attempts,
+        next.lastAttemptAt ?? null,
+        JSON.stringify(next),
+        updatedAt,
+        installationId,
+        next.actionId,
+        routineId,
+        cycleKey,
+        expectedStatus,
+      ],
+    );
+    return affected === 1;
+  }
+
   async getAction(installationId: string, actionId: string): Promise<ActionIntent | null> {
     const rows = await this.exec.query<{ payload_json: string }>(
       `SELECT payload_json FROM action_record WHERE installation_id = ? AND action_id = ? LIMIT 1`,
@@ -630,28 +731,37 @@ export class ForgeSqlTrialStore implements TrialStore {
 
   async appendAuditEvents(installationId: string, events: AuditEvent[]): Promise<void> {
     for (const e of events) {
-      await this.exec.update(
-        `INSERT IGNORE INTO audit_event (
-          installation_id, routine_id, revision, ordinal, event_id, actor_id,
-          operation, changed_scope, reason, source_hashes_json, result, summary, correlation_id, occurred_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          installationId,
-          e.routineId,
-          e.revision,
-          e.ordinal,
-          e.id,
-          e.actorId,
-          e.operation,
-          e.changedScope,
-          e.reason.slice(0, 500),
-          JSON.stringify(e.sourceHashes),
-          e.result,
-          e.summary.slice(0, 500),
-          e.correlationId,
-          e.occurredAt,
-        ],
-      );
+      // Never drop an audit entry on an ordinal collision; a retry of the same event ID is idempotent.
+      for (let attempt = 0, ord = e.ordinal; attempt < 64; attempt++, ord++) {
+        const affected = await this.exec.update(
+          `INSERT IGNORE INTO audit_event (
+            installation_id, routine_id, revision, ordinal, event_id, actor_id,
+            operation, changed_scope, reason, source_hashes_json, result, summary, correlation_id, occurred_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            installationId,
+            e.routineId,
+            e.revision,
+            ord,
+            e.id,
+            e.actorId,
+            e.operation,
+            e.changedScope,
+            e.reason.slice(0, 500),
+            JSON.stringify(e.sourceHashes),
+            e.result,
+            e.summary.slice(0, 500),
+            e.correlationId,
+            e.occurredAt,
+          ],
+        );
+        if (affected === 1) break;
+        const dup = await this.exec.query<{ event_id: string }>(
+          `SELECT event_id FROM audit_event WHERE installation_id = ? AND routine_id = ? AND event_id = ? LIMIT 1`,
+          [installationId, e.routineId, e.id],
+        );
+        if (dup.length > 0) break;
+      }
     }
   }
 
@@ -709,8 +819,51 @@ export class ForgeSqlTrialStore implements TrialStore {
     return rows[0] ? (JSON.parse(rows[0].payload_json) as JobCheckpoint) : null;
   }
 
+  async saveCapturePart(installationId: string, part: CapturePart): Promise<void> {
+    await this.exec.update(
+      `REPLACE INTO capture_part (
+        installation_id, capture_id, part_kind, part_number, routine_id, cursor_in, cursor_out,
+        item_count, payload_digest, payload_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        installationId,
+        part.captureId,
+        part.kind,
+        part.partNumber,
+        part.routineId,
+        part.cursorIn ? part.cursorIn.slice(0, 512) : null,
+        part.cursorOut ? part.cursorOut.slice(0, 512) : null,
+        part.itemCount,
+        part.digest,
+        JSON.stringify(part.payload),
+        part.createdAt,
+      ],
+    );
+  }
+
+  async listCaptureParts(installationId: string, captureId: string): Promise<CapturePart[]> {
+    const rows = await this.exec.query<Record<string, unknown>>(
+      `SELECT * FROM capture_part WHERE installation_id = ? AND capture_id = ? ORDER BY part_kind ASC, part_number ASC`,
+      [installationId, captureId],
+    );
+    return rows.map((r) => ({
+      captureId: String(r.capture_id),
+      routineId: String(r.routine_id),
+      kind: r.part_kind as CapturePart['kind'],
+      partNumber: Number(r.part_number),
+      cursorIn: r.cursor_in ? String(r.cursor_in) : null,
+      cursorOut: r.cursor_out ? String(r.cursor_out) : null,
+      itemCount: Number(r.item_count),
+      digest: String(r.payload_digest),
+      payload: JSON.parse(String(r.payload_json)) as unknown,
+      createdAt: String(r.created_at),
+    }));
+  }
+
   async purgeRoutine(installationId: string, routineId: string): Promise<void> {
     const tables = [
+      'response_record',
+      'capture_part',
       'job_checkpoint',
       'audit_event',
       'effort_entry',
@@ -729,6 +882,8 @@ export class ForgeSqlTrialStore implements TrialStore {
 
   async purgeNamespace(installationId: string): Promise<void> {
     const tables = [
+      'response_record',
+      'capture_part',
       'job_checkpoint',
       'audit_event',
       'effort_entry',
