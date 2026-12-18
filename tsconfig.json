@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "types": ["node", "vitest/globals"],
+    "baseUrl": ".",
+    "paths": {
+      "@subtract/contracts": ["packages/contracts/src/index.ts"],
+      "@subtract/engine": ["packages/engine/src/index.ts"],
+      "@subtract/fixtures": ["packages/fixtures/src/index.ts"],
+      "@subtract/fixtures/reference": ["packages/fixtures/src/commercial-reference.ts"],
+      "@subtract/fixtures/hr-reference": ["packages/fixtures/src/hr-reference.ts"]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "packages/*/src/**/*.ts",
+    "tests/**/*.ts",
+    "vitest.config.ts",
+    "playwright.config.ts"
+  ],
+  "exclude": ["node_modules", "dist", "static/review/dist"]
+}

@@ -1,0 +1,55 @@
+{
+  "name": "subtract-forge-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SUBTRACT — Compare recurring requests and find the smallest supported change without losing a decision or customer follow-up.",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "static/review"
+  ],
+  "scripts": {
+    "dev:sample": "npm --workspace=@subtract/review-ui run dev",
+    "build:ui": "npm --workspace=@subtract/review-ui run build",
+    "build:backend": "tsc -p tsconfig.build.json",
+    "build": "npm run build:backend && npm run build:ui && node scripts/verify-assets.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && npm --workspace=@subtract/review-ui run typecheck",
+    "lint": "eslint src packages static/review/src tests scripts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:site": "node scripts/test-site.mjs",
+    "manifest:reduced": "node scripts/generate-reduced-manifest.mjs",
+    "manifest:lint": "node scripts/lint-manifest.mjs",
+    "deploy:dev": "node scripts/deploy-dev.mjs",
+    "verify": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.1",
+    "@forge/events": "^3.0.13",
+    "@forge/resolver": "^2.0.2",
+    "@forge/sql": "^4.0.13",
+    "@subtract/contracts": "1.0.0",
+    "@subtract/engine": "1.0.0",
+    "@subtract/fixtures": "1.0.0",
+    "luxon": "^3.7.2",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.2",
+    "@eslint/js": "^9.22.0",
+    "@playwright/test": "^1.52.0",
+    "@types/luxon": "^3.6.2",
+    "@types/node": "^22.14.0",
+    "eslint": "^9.22.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^16.0.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.28.0",
+    "vitest": "^3.1.1",
+    "yaml": "^2.7.0"
+  }
+}

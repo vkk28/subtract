@@ -1,0 +1,725 @@
+import { migrationRunner, sql, type Result, type UpdateQueryResponse } from '@forge/sql';
+import type {
+  ActionIntent,
+  AuditEvent,
+  EffortEntry,
+  JobCheckpoint,
+  RoutineConfig,
+  SealedReferenceSet,
+  TargetedResponse,
+  TrialControlData,
+  TrialState,
+} from '@subtract/contracts';
+import type {
+  CasUpdateParams,
+  CycleRecordRow,
+  RoutineHeadRow,
+  RoutineVersionRow,
+  RunRecord,
+  SnapshotPayload,
+  TrialStore,
+} from '../../application/ports';
+import { getSchemaStatus, runMigrations, type MigrationDriver, type SchemaStatus } from '../../db/migrations/runner';
+
+const SNAPSHOT_CHUNK_SIZE = 120_000; // chars per snapshot_part row
+
+interface SqlExecutor {
+  query<T>(statement: string, params: unknown[]): Promise<T[]>;
+  update(statement: string, params: unknown[]): Promise<number>;
+}
+
+function createForgeSqlExecutor(): SqlExecutor {
+  return {
+    async query<T>(statement: string, params: unknown[]): Promise<T[]> {
+      const res = (await sql.prepare<T>(statement).bindParams(...params).execute()) as Result<T>;
+      return Array.isArray(res.rows) ? (res.rows as T[]) : [];
+    },
+    async update(statement: string, params: unknown[]): Promise<number> {
+      const res = (await sql.prepare<UpdateQueryResponse>(statement).bindParams(...params).execute()) as Result<UpdateQueryResponse>;
+      return res.rows.affectedRows;
+    },
+  };
+}
+
+interface RawHeadRow {
+  installation_id: string;
+  routine_id: string;
+  environment: 'SAMPLE' | 'LIVE';
+  revision: number;
+  coordinator_id: string;
+  active_config_version: number;
+  plan_hash: string;
+  active_cycle_id: string | null;
+  state: TrialState;
+  control_data: string | null;
+  expires_at: string | null;
+  next_due_at: string | null;
+  anchor_kind: string | null;
+  anchor_id: string | null;
+  retention_days: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapHead(r: RawHeadRow): RoutineHeadRow {
+  return {
+    installationId: r.installation_id,
+    routineId: r.routine_id,
+    environment: r.environment,
+    revision: Number(r.revision),
+    coordinatorId: r.coordinator_id,
+    activeConfigVersion: Number(r.active_config_version),
+    planHash: r.plan_hash,
+    activeCycleId: r.active_cycle_id,
+    state: r.state,
+    controlData: r.control_data ? (JSON.parse(r.control_data) as TrialControlData) : null,
+    expiresAt: r.expires_at,
+    nextDueAt: r.next_due_at,
+    anchorKind: r.anchor_kind,
+    anchorId: r.anchor_id,
+    retentionDays: Number(r.retention_days),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export class ForgeSqlTrialStore implements TrialStore {
+  private readonly exec: SqlExecutor;
+  private readonly driver: MigrationDriver;
+
+  constructor(opts?: { executor?: SqlExecutor; migrationDriver?: MigrationDriver }) {
+    this.exec = opts?.executor ?? createForgeSqlExecutor();
+    this.driver =
+      opts?.migrationDriver ??
+      ({
+        initialize: () => migrationRunner.initialize(),
+        enqueue: (name, statement) => {
+          migrationRunner.enqueue(name, statement);
+          return this.driver;
+        },
+        list: () => migrationRunner.list(),
+        run: () => migrationRunner.run(),
+      } satisfies MigrationDriver);
+  }
+
+  getSchemaStatus(): Promise<SchemaStatus> {
+    return getSchemaStatus(this.driver);
+  }
+
+  runMigrations(installationId: string): Promise<SchemaStatus> {
+    return runMigrations(this.driver, { installationKey: installationId });
+  }
+
+  async listHeads(installationId: string): Promise<RoutineHeadRow[]> {
+    const rows = await this.exec.query<RawHeadRow>(
+      `SELECT * FROM routine_head WHERE installation_id = ? ORDER BY updated_at DESC`,
+      [installationId],
+    );
+    return rows.map(mapHead);
+  }
+
+  async getHead(installationId: string, routineId: string): Promise<RoutineHeadRow | null> {
+    const rows = await this.exec.query<RawHeadRow>(
+      `SELECT * FROM routine_head WHERE installation_id = ? AND routine_id = ? LIMIT 1`,
+      [installationId, routineId],
+    );
+    return rows[0] ? mapHead(rows[0]) : null;
+  }
+
+  async findHeadByAnchor(installationId: string, anchorKind: string, anchorId: string): Promise<RoutineHeadRow | null> {
+    const rows = await this.exec.query<RawHeadRow>(
+      `SELECT * FROM routine_head WHERE installation_id = ? AND anchor_kind = ? AND anchor_id = ? LIMIT 1`,
+      [installationId, anchorKind, anchorId],
+    );
+    return rows[0] ? mapHead(rows[0]) : null;
+  }
+
+  async createRoutine(head: RoutineHeadRow, version: RoutineVersionRow): Promise<void> {
+    await this.saveVersion(version);
+    await this.exec.update(
+      `INSERT IGNORE INTO routine_head (
+        installation_id, routine_id, environment, revision, coordinator_id, active_config_version,
+        plan_hash, active_cycle_id, state, control_data, expires_at, next_due_at,
+        anchor_kind, anchor_id, retention_days, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        head.installationId,
+        head.routineId,
+        head.environment,
+        head.revision,
+        head.coordinatorId,
+        head.activeConfigVersion,
+        head.planHash,
+        head.activeCycleId,
+        head.state,
+        head.controlData ? JSON.stringify(head.controlData) : null,
+        head.expiresAt,
+        head.nextDueAt,
+        head.anchorKind,
+        head.anchorId,
+        head.retentionDays,
+        head.createdAt,
+        head.updatedAt,
+      ],
+    );
+  }
+
+  async saveVersion(version: RoutineVersionRow): Promise<void> {
+    await this.exec.update(
+      `INSERT IGNORE INTO routine_version (
+        installation_id, routine_id, version_id, config_hash, schema_version,
+        config_json, created_by, created_at, reason
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        version.installationId,
+        version.routineId,
+        version.versionId,
+        version.configHash,
+        version.schemaVersion,
+        JSON.stringify(version.config),
+        version.createdBy,
+        version.createdAt,
+        version.reason.slice(0, 500),
+      ],
+    );
+  }
+
+  async getVersion(installationId: string, routineId: string, versionId: number): Promise<RoutineVersionRow | null> {
+    const rows = await this.exec.query<{
+      installation_id: string;
+      routine_id: string;
+      version_id: number;
+      config_hash: string;
+      schema_version: number;
+      config_json: string;
+      created_by: string;
+      created_at: string;
+      reason: string;
+    }>(
+      `SELECT * FROM routine_version WHERE installation_id = ? AND routine_id = ? AND version_id = ? LIMIT 1`,
+      [installationId, routineId, versionId],
+    );
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      installationId: r.installation_id,
+      routineId: r.routine_id,
+      versionId: Number(r.version_id),
+      configHash: r.config_hash,
+      schemaVersion: Number(r.schema_version),
+      config: JSON.parse(r.config_json) as RoutineConfig,
+      createdBy: r.created_by,
+      createdAt: r.created_at,
+      reason: r.reason,
+    };
+  }
+
+  async casUpdateHead(params: CasUpdateParams): Promise<{ updated: boolean; current: RoutineHeadRow | null }> {
+    const where: string[] = ['installation_id = ?', 'routine_id = ?', 'revision = ?'];
+    const setParams: unknown[] = [
+      params.nextState,
+      params.nextPlanHash,
+      params.nextActiveCycleId,
+      params.nextControlData ? JSON.stringify(params.nextControlData) : null,
+      params.nextExpiresAt,
+      params.nextDueAt,
+      params.updatedAt,
+    ];
+    let setClause = `revision = revision + 1, state = ?, plan_hash = ?, active_cycle_id = ?, control_data = ?, expires_at = ?, next_due_at = ?, updated_at = ?`;
+    if (params.nextActiveConfigVersion !== undefined) {
+      setClause += `, active_config_version = ?`;
+      setParams.push(params.nextActiveConfigVersion);
+    }
+    const whereParams: unknown[] = [params.installationId, params.routineId, params.expectedRevision];
+    if (params.expectedPlanHash !== undefined) {
+      where.push('plan_hash = ?');
+      whereParams.push(params.expectedPlanHash);
+    }
+    if (params.expectedState !== undefined) {
+      where.push('state = ?');
+      whereParams.push(params.expectedState);
+    }
+    const affected = await this.exec.update(
+      `UPDATE routine_head SET ${setClause} WHERE ${where.join(' AND ')}`,
+      [...setParams, ...whereParams],
+    );
+    const current = await this.getHead(params.installationId, params.routineId);
+    return { updated: affected === 1, current };
+  }
+
+  async listDueHeads(nowIso: string): Promise<RoutineHeadRow[]> {
+    const rows = await this.exec.query<RawHeadRow>(
+      `SELECT * FROM routine_head WHERE (next_due_at IS NOT NULL AND next_due_at <= ?) OR (expires_at IS NOT NULL AND expires_at <= ?)`,
+      [nowIso, nowIso],
+    );
+    return rows.map(mapHead);
+  }
+
+  async saveSnapshot(installationId: string, snapshot: SnapshotPayload): Promise<void> {
+    const raw = JSON.stringify(snapshot);
+    const totalParts = Math.max(1, Math.ceil(raw.length / SNAPSHOT_CHUNK_SIZE));
+    for (let i = 0; i < totalParts; i++) {
+      const chunk = raw.slice(i * SNAPSHOT_CHUNK_SIZE, (i + 1) * SNAPSHOT_CHUNK_SIZE);
+      await this.exec.update(
+        `REPLACE INTO snapshot_part (
+          installation_id, snapshot_id, part_number, routine_id, period_key,
+          source_revision, access_scope, completeness, is_final_part, payload_digest, payload_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          installationId,
+          snapshot.snapshotId,
+          i,
+          snapshot.routineId,
+          snapshot.periodKey,
+          snapshot.sourceRevision,
+          snapshot.accessScope,
+          snapshot.completeness,
+          i === totalParts - 1 ? 1 : 0,
+          snapshot.digest,
+          chunk,
+          snapshot.createdAt,
+        ],
+      );
+    }
+  }
+
+  private async reassembleSnapshot(installationId: string, snapshotId: string): Promise<SnapshotPayload | null> {
+    const parts = await this.exec.query<{ part_number: number; is_final_part: number; payload_json: string }>(
+      `SELECT part_number, is_final_part, payload_json FROM snapshot_part WHERE installation_id = ? AND snapshot_id = ? ORDER BY part_number ASC`,
+      [installationId, snapshotId],
+    );
+    if (parts.length === 0) return null;
+    const last = parts[parts.length - 1]!;
+    if (!last.is_final_part) return null;
+    return JSON.parse(parts.map((p) => p.payload_json).join('')) as SnapshotPayload;
+  }
+
+  async getLatestSnapshot(installationId: string, routineId: string, periodKey?: string): Promise<SnapshotPayload | null> {
+    const rows = periodKey
+      ? await this.exec.query<{ snapshot_id: string }>(
+          `SELECT snapshot_id FROM snapshot_part WHERE installation_id = ? AND routine_id = ? AND period_key = ? AND is_final_part = 1 AND access_scope != 'response' ORDER BY created_at DESC LIMIT 1`,
+          [installationId, routineId, periodKey],
+        )
+      : await this.exec.query<{ snapshot_id: string }>(
+          `SELECT snapshot_id FROM snapshot_part WHERE installation_id = ? AND routine_id = ? AND is_final_part = 1 AND access_scope != 'response' ORDER BY created_at DESC LIMIT 1`,
+          [installationId, routineId],
+        );
+    if (!rows[0]) return null;
+    return this.reassembleSnapshot(installationId, rows[0].snapshot_id);
+  }
+
+  async listSnapshots(installationId: string, routineId: string): Promise<SnapshotPayload[]> {
+    const rows = await this.exec.query<{ snapshot_id: string }>(
+      `SELECT snapshot_id FROM snapshot_part WHERE installation_id = ? AND routine_id = ? AND is_final_part = 1 AND access_scope != 'response' ORDER BY created_at DESC LIMIT 20`,
+      [installationId, routineId],
+    );
+    const out: SnapshotPayload[] = [];
+    for (const r of rows) {
+      const s = await this.reassembleSnapshot(installationId, r.snapshot_id);
+      if (s) out.push(s);
+    }
+    return out;
+  }
+
+  async saveResponse(installationId: string, routineId: string, response: TargetedResponse): Promise<void> {
+    const snapId = `resp:${routineId}:${response.periodKey}:${response.scope}`;
+    await this.exec.update(
+      `REPLACE INTO snapshot_part (
+        installation_id, snapshot_id, part_number, routine_id, period_key,
+        source_revision, access_scope, completeness, is_final_part, payload_digest, payload_json, created_at
+      ) VALUES (?, ?, 0, ?, ?, ?, 'response', 'COMPLETE', 1, ?, ?, ?)`,
+      [
+        installationId,
+        snapId,
+        routineId,
+        response.periodKey,
+        response.scope,
+        response.id,
+        JSON.stringify(response),
+        response.submittedAt ?? new Date().toISOString(),
+      ],
+    );
+  }
+
+  async listResponses(installationId: string, routineId: string, periodKey?: string): Promise<TargetedResponse[]> {
+    const rows = periodKey
+      ? await this.exec.query<{ payload_json: string }>(
+          `SELECT payload_json FROM snapshot_part WHERE installation_id = ? AND routine_id = ? AND period_key = ? AND access_scope = 'response'`,
+          [installationId, routineId, periodKey],
+        )
+      : await this.exec.query<{ payload_json: string }>(
+          `SELECT payload_json FROM snapshot_part WHERE installation_id = ? AND routine_id = ? AND access_scope = 'response'`,
+          [installationId, routineId],
+        );
+    return rows.map((r) => JSON.parse(r.payload_json) as TargetedResponse);
+  }
+
+  async saveRun(run: RunRecord): Promise<void> {
+    await this.exec.update(
+      `REPLACE INTO run (
+        installation_id, run_id, routine_id, routine_version, snapshot_digest,
+        engine_version, plan_key, plan_hash, prediction_digest, proof_status,
+        hypothetical, frozen, created_by, created_at, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        run.installationId,
+        run.runId,
+        run.routineId,
+        run.routineVersion,
+        run.snapshotDigest,
+        run.engineVersion,
+        run.planKey.slice(0, 512),
+        run.planHash,
+        run.predictionDigest,
+        run.proofStatus,
+        run.hypothetical ? 1 : 0,
+        run.frozen ? 1 : 0,
+        run.createdBy,
+        run.createdAt,
+        JSON.stringify(run),
+      ],
+    );
+  }
+
+  async getRun(installationId: string, runId: string): Promise<RunRecord | null> {
+    const rows = await this.exec.query<{ payload_json: string }>(
+      `SELECT payload_json FROM run WHERE installation_id = ? AND run_id = ? LIMIT 1`,
+      [installationId, runId],
+    );
+    return rows[0] ? (JSON.parse(rows[0].payload_json) as RunRecord) : null;
+  }
+
+  async listRuns(installationId: string, routineId: string): Promise<RunRecord[]> {
+    const rows = await this.exec.query<{ payload_json: string }>(
+      `SELECT payload_json FROM run WHERE installation_id = ? AND routine_id = ? ORDER BY created_at DESC LIMIT 50`,
+      [installationId, routineId],
+    );
+    return rows.map((r) => JSON.parse(r.payload_json) as RunRecord);
+  }
+
+  async saveReferenceSet(installationId: string, ref: SealedReferenceSet): Promise<void> {
+    for (const entry of ref.entries) {
+      for (const [obId, ids] of Object.entries(entry.expectedByObligation)) {
+        await this.exec.update(
+          `REPLACE INTO reference_case (
+            installation_id, reference_set_id, routine_id, period_key, obligation_id,
+            expected_ids_json, adjudicated_by, adjudicated_at, notes
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            installationId,
+            ref.id,
+            ref.routineId,
+            entry.periodKey,
+            obId,
+            JSON.stringify(ids),
+            entry.adjudicatedBy ?? ref.sealedBy,
+            entry.adjudicatedAt ?? ref.sealedAt,
+            entry.notes ?? null,
+          ],
+        );
+      }
+    }
+  }
+
+  async getReferenceSet(installationId: string, referenceSetId: string): Promise<SealedReferenceSet | null> {
+    const rows = await this.exec.query<{
+      reference_set_id: string;
+      routine_id: string;
+      period_key: string;
+      obligation_id: string;
+      expected_ids_json: string;
+      adjudicated_by: string;
+      adjudicated_at: string;
+      notes: string | null;
+    }>(
+      `SELECT * FROM reference_case WHERE installation_id = ? AND reference_set_id = ?`,
+      [installationId, referenceSetId],
+    );
+    if (rows.length === 0) return null;
+    const byPeriod = new Map<string, SealedReferenceSet['entries'][number]>();
+    for (const r of rows) {
+      const existing = byPeriod.get(r.period_key) ?? {
+        periodKey: r.period_key,
+        expectedByObligation: {},
+        adjudicatedBy: r.adjudicated_by,
+        adjudicatedAt: r.adjudicated_at,
+        notes: r.notes ?? undefined,
+      };
+      existing.expectedByObligation[r.obligation_id] = JSON.parse(r.expected_ids_json) as string[];
+      byPeriod.set(r.period_key, existing);
+    }
+    return {
+      id: rows[0]!.reference_set_id,
+      routineId: rows[0]!.routine_id,
+      sealedBy: rows[0]!.adjudicated_by,
+      sealedAt: rows[0]!.adjudicated_at,
+      entries: [...byPeriod.values()].sort((a, b) => a.periodKey.localeCompare(b.periodKey)),
+    };
+  }
+
+  async getLatestReferenceSet(installationId: string, routineId: string): Promise<SealedReferenceSet | null> {
+    const rows = await this.exec.query<{ reference_set_id: string }>(
+      `SELECT reference_set_id FROM reference_case WHERE installation_id = ? AND routine_id = ? ORDER BY adjudicated_at DESC LIMIT 1`,
+      [installationId, routineId],
+    );
+    if (!rows[0]) return null;
+    return this.getReferenceSet(installationId, rows[0].reference_set_id);
+  }
+
+  async saveCycleRecord(row: CycleRecordRow): Promise<void> {
+    await this.exec.update(
+      `REPLACE INTO cycle_record (
+        installation_id, routine_id, cycle_key, revision, plan_hash, disposition, payload_json, recorded_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [row.installationId, row.routineId, row.cycleKey, row.revision, row.planHash, row.disposition, JSON.stringify(row.controlData), row.recordedAt],
+    );
+  }
+
+  async listCycleRecords(installationId: string, routineId: string): Promise<CycleRecordRow[]> {
+    const rows = await this.exec.query<{
+      installation_id: string;
+      routine_id: string;
+      cycle_key: string;
+      revision: number;
+      plan_hash: string;
+      disposition: string;
+      payload_json: string;
+      recorded_at: string;
+    }>(
+      `SELECT * FROM cycle_record WHERE installation_id = ? AND routine_id = ? ORDER BY recorded_at DESC LIMIT 50`,
+      [installationId, routineId],
+    );
+    return rows.map((r) => ({
+      installationId: r.installation_id,
+      routineId: r.routine_id,
+      cycleKey: r.cycle_key,
+      revision: Number(r.revision),
+      planHash: r.plan_hash,
+      disposition: r.disposition,
+      controlData: JSON.parse(r.payload_json) as TrialControlData,
+      recordedAt: r.recorded_at,
+    }));
+  }
+
+  async upsertAction(installationId: string, routineId: string, cycleKey: string, action: ActionIntent, updatedAt: string): Promise<void> {
+    await this.exec.update(
+      `REPLACE INTO action_record (
+        installation_id, action_id, effect_key, routine_id, cycle_key, status,
+        external_issue_id, external_issue_key, correlation_marker, attempts, last_attempt_at, payload_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        installationId,
+        action.actionId,
+        action.effectKey,
+        routineId,
+        cycleKey,
+        action.status,
+        action.externalIssueId ?? null,
+        action.externalIssueKey ?? null,
+        action.correlationMarker,
+        action.attempts,
+        action.lastAttemptAt ?? null,
+        JSON.stringify(action),
+        updatedAt,
+      ],
+    );
+  }
+
+  async getAction(installationId: string, actionId: string): Promise<ActionIntent | null> {
+    const rows = await this.exec.query<{ payload_json: string }>(
+      `SELECT payload_json FROM action_record WHERE installation_id = ? AND action_id = ? LIMIT 1`,
+      [installationId, actionId],
+    );
+    return rows[0] ? (JSON.parse(rows[0].payload_json) as ActionIntent) : null;
+  }
+
+  async getActionByEffectKey(installationId: string, effectKey: string): Promise<ActionIntent | null> {
+    const rows = await this.exec.query<{ payload_json: string }>(
+      `SELECT payload_json FROM action_record WHERE installation_id = ? AND effect_key = ? LIMIT 1`,
+      [installationId, effectKey],
+    );
+    return rows[0] ? (JSON.parse(rows[0].payload_json) as ActionIntent) : null;
+  }
+
+  async listActions(installationId: string, routineId: string, cycleKey?: string): Promise<ActionIntent[]> {
+    const rows = cycleKey
+      ? await this.exec.query<{ payload_json: string }>(
+          `SELECT payload_json FROM action_record WHERE installation_id = ? AND routine_id = ? AND cycle_key = ?`,
+          [installationId, routineId, cycleKey],
+        )
+      : await this.exec.query<{ payload_json: string }>(
+          `SELECT payload_json FROM action_record WHERE installation_id = ? AND routine_id = ?`,
+          [installationId, routineId],
+        );
+    return rows.map((r) => JSON.parse(r.payload_json) as ActionIntent);
+  }
+
+  async saveEffortEntry(installationId: string, entry: EffortEntry): Promise<boolean> {
+    const affected = await this.exec.update(
+      `INSERT IGNORE INTO effort_entry (
+        installation_id, entry_id, routine_id, cycle_key, source_key, actor_id,
+        role, scope, phase, category, minutes, evidence_quality, note, recorded_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        installationId,
+        entry.id,
+        entry.routineId,
+        entry.cycleKey,
+        entry.sourceKey,
+        entry.actorId,
+        entry.role,
+        entry.scope ?? null,
+        entry.phase,
+        entry.category,
+        entry.minutes,
+        entry.evidenceQuality,
+        entry.note.slice(0, 500),
+        entry.recordedAt,
+      ],
+    );
+    return affected === 1;
+  }
+
+  async listEffortEntries(installationId: string, routineId: string, cycleKey?: string): Promise<EffortEntry[]> {
+    const rows = cycleKey
+      ? await this.exec.query<Record<string, unknown>>(
+          `SELECT * FROM effort_entry WHERE installation_id = ? AND routine_id = ? AND cycle_key = ? ORDER BY recorded_at DESC`,
+          [installationId, routineId, cycleKey],
+        )
+      : await this.exec.query<Record<string, unknown>>(
+          `SELECT * FROM effort_entry WHERE installation_id = ? AND routine_id = ? ORDER BY recorded_at DESC`,
+          [installationId, routineId],
+        );
+    return rows.map((r) => ({
+      id: String(r.entry_id),
+      routineId: String(r.routine_id),
+      cycleKey: String(r.cycle_key),
+      sourceKey: String(r.source_key),
+      actorId: String(r.actor_id),
+      role: r.role as EffortEntry['role'],
+      scope: r.scope ? String(r.scope) : undefined,
+      phase: r.phase as EffortEntry['phase'],
+      category: r.category as EffortEntry['category'],
+      minutes: Number(r.minutes),
+      evidenceQuality: r.evidence_quality as EffortEntry['evidenceQuality'],
+      note: String(r.note ?? ''),
+      recordedAt: String(r.recorded_at),
+    }));
+  }
+
+  async appendAuditEvents(installationId: string, events: AuditEvent[]): Promise<void> {
+    for (const e of events) {
+      await this.exec.update(
+        `INSERT IGNORE INTO audit_event (
+          installation_id, routine_id, revision, ordinal, event_id, actor_id,
+          operation, changed_scope, reason, source_hashes_json, result, summary, correlation_id, occurred_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          installationId,
+          e.routineId,
+          e.revision,
+          e.ordinal,
+          e.id,
+          e.actorId,
+          e.operation,
+          e.changedScope,
+          e.reason.slice(0, 500),
+          JSON.stringify(e.sourceHashes),
+          e.result,
+          e.summary.slice(0, 500),
+          e.correlationId,
+          e.occurredAt,
+        ],
+      );
+    }
+  }
+
+  async listAuditEvents(installationId: string, routineId: string, limit = 100): Promise<AuditEvent[]> {
+    const rows = await this.exec.query<Record<string, unknown>>(
+      `SELECT * FROM audit_event WHERE installation_id = ? AND routine_id = ? ORDER BY revision DESC, ordinal DESC LIMIT ?`,
+      [installationId, routineId, limit],
+    );
+    return rows.map((r) => ({
+      id: String(r.event_id),
+      routineId: String(r.routine_id),
+      revision: Number(r.revision),
+      ordinal: Number(r.ordinal),
+      actorId: String(r.actor_id),
+      operation: String(r.operation),
+      changedScope: String(r.changed_scope),
+      reason: String(r.reason ?? ''),
+      sourceHashes: JSON.parse(String(r.source_hashes_json ?? '[]')) as string[],
+      result: r.result as AuditEvent['result'],
+      summary: String(r.summary ?? ''),
+      correlationId: String(r.correlation_id),
+      occurredAt: String(r.occurred_at),
+    }));
+  }
+
+  async saveJobCheckpoint(installationId: string, job: JobCheckpoint): Promise<void> {
+    await this.exec.update(
+      `REPLACE INTO job_checkpoint (
+        installation_id, job_id, routine_id, routine_version, type, owner_actor_id,
+        status, cursor_token, retry_count, expires_at, payload_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        installationId,
+        job.jobId,
+        job.routineId,
+        job.routineVersion,
+        job.type,
+        job.ownerActorId,
+        job.status,
+        job.cursor,
+        job.retryCount,
+        job.expiresAt,
+        JSON.stringify(job),
+        job.updatedAt,
+      ],
+    );
+  }
+
+  async getJobCheckpoint(installationId: string, jobId: string): Promise<JobCheckpoint | null> {
+    const rows = await this.exec.query<{ payload_json: string }>(
+      `SELECT payload_json FROM job_checkpoint WHERE installation_id = ? AND job_id = ? LIMIT 1`,
+      [installationId, jobId],
+    );
+    return rows[0] ? (JSON.parse(rows[0].payload_json) as JobCheckpoint) : null;
+  }
+
+  async purgeRoutine(installationId: string, routineId: string): Promise<void> {
+    const tables = [
+      'job_checkpoint',
+      'audit_event',
+      'effort_entry',
+      'action_record',
+      'cycle_record',
+      'reference_case',
+      'run',
+      'snapshot_part',
+      'routine_version',
+      'routine_head',
+    ];
+    for (const t of tables) {
+      await this.exec.update(`DELETE FROM ${t} WHERE installation_id = ? AND routine_id = ?`, [installationId, routineId]);
+    }
+  }
+
+  async purgeNamespace(installationId: string): Promise<void> {
+    const tables = [
+      'job_checkpoint',
+      'audit_event',
+      'effort_entry',
+      'action_record',
+      'cycle_record',
+      'reference_case',
+      'run',
+      'snapshot_part',
+      'routine_version',
+      'routine_head',
+    ];
+    for (const t of tables) {
+      await this.exec.update(`DELETE FROM ${t} WHERE installation_id = ?`, [installationId]);
+    }
+  }
+}
