@@ -45,7 +45,7 @@ All figures below are **modeled** from the configured routine. None is measured 
 | Month-end close | cycle | minutes | 310 | five full packs plus a 10-minute snapshot |
 | "Every Friday" request change | four Fridays | minutes | +750 | priced per date, not per name |
 
-A fresh-site run from the four setup answers prices 210 / 35 / 190 / 295 / 20 / 55 minutes in the acceptance test. The manual alternative and its overhead, such as the time to answer a check, are included in each plan's cost.
+A second, multi-owner routine built from the setup answers on a fresh site prices 210 minutes of original work, 35 minutes on an ordinary date, 190 minutes on a close date, and 295 minutes over three ordinary dates plus one close ([test](tests/regression/r08-fresh-site.test.ts)). Each plan's cost includes the check questions it adds.
 
 **Measured outcomes: none yet.** No supervised pilot has been run, so no measured saving is claimed. The impact ledger keeps modeled and recorded effort apart, and shows a result as withheld when the evidence is missing. The protocol is in [docs/PILOT.md](docs/PILOT.md). Self-reported effort is never presented as verified work-log time.
 
