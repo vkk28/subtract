@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RoutineSetupSchema } from './setup';
 import {
   type ActionKindSchema,
   AutomationModeSchema,
@@ -86,10 +87,33 @@ export const ResolveContextInputSchema = z.object({
   }),
 });
 
-export const CreateRoutineInputSchema = z.object({
-  commandId: OpaqueIdSchema,
+export const CreateRoutineInputSchema = z
+  .object({
+    commandId: OpaqueIdSchema,
+    mode: EnvironmentModeSchema.default('LIVE'),
+    /** Either a full config (advanced/import) or the four setup answers (normal path). */
+    config: RoutineConfigSchema.optional(),
+    setup: RoutineSetupSchema.optional(),
+    /** Setup draft to delete once the routine is created. */
+    draftId: OpaqueIdSchema.optional(),
+  })
+  .refine((v) => Boolean(v.config) !== Boolean(v.setup), 'Provide either config or setup');
+
+export const SaveSetupDraftInputSchema = z.object({
+  draftId: OpaqueIdSchema.optional(),
   mode: EnvironmentModeSchema.default('LIVE'),
-  config: RoutineConfigSchema,
+  /** Partial answers are allowed in a draft. */
+  draft: z.record(z.string(), z.unknown()),
+  step: z.number().int().min(0).max(10).default(0),
+});
+
+export const ListSetupDraftsInputSchema = z.object({
+  mode: EnvironmentModeSchema.default('LIVE'),
+});
+
+export const DeleteSetupDraftInputSchema = z.object({
+  draftId: OpaqueIdSchema,
+  mode: EnvironmentModeSchema.default('LIVE'),
 });
 
 export const SaveVersionInputSchema = MutationEnvelopeSchema.extend({
@@ -182,6 +206,10 @@ export const ConfirmUseInputSchema = MutationEnvelopeSchema.extend({
   routeId: OpaqueIdSchema.optional(),
   decision: z.enum(['BINDING_WEEKLY', 'BINDING_CLOSE_ONLY', 'DISMISS', 'APPROVE_ROUTE', 'REJECT_ROUTE']),
   rationale: z.string().max(1000).optional(),
+  /** Map a discovered link to these specific existing requirements (never selected by category). */
+  mapToRequirementIds: z.array(OpaqueIdSchema).optional(),
+  /** Or create a full-detail requirement for these groups when none exists yet. */
+  createForGroups: z.array(OpaqueIdSchema).optional(),
   sampleActorId: OpaqueIdSchema.optional(),
 });
 

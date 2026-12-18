@@ -104,7 +104,8 @@ export function describeUnexpectedError(err: unknown): Record<string, unknown> {
  * notes, secrets and document text never reach logs.
  */
 export function logOperation(operation: string, fields: Record<string, string | number | boolean | undefined>): void {
-  if (typeof process !== 'undefined' && process.env?.SUBTRACT_SILENT_LOGS === '1') return;
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  if (proc?.env?.SUBTRACT_SILENT_LOGS === '1') return;
   const safe: Record<string, string | number | boolean> = {};
   for (const [k, v] of Object.entries(fields)) {
     if (v === undefined) continue;

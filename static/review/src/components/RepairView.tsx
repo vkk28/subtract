@@ -476,7 +476,7 @@ export function RepairView({
         ) : null}
         {rovoGap ? (
           <div className="callout callout--warn section-gap">
-            <strong>explain_gap ({rovoGap.requirementLabel}):</strong> {rovoGap.clarification}
+            <strong>explain_gap ({rovoGap.requirementLabel}):</strong> {rovoGap.clarificationText ?? rovoGap.clarification_text}
             <div className="muted" style={{ marginTop: 4 }}>{rovoGap.notice}</div>
           </div>
         ) : null}

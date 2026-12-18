@@ -13,7 +13,7 @@ export interface MigrationOperation {
   readonly statement: string;
 }
 
-export const REQUIRED_MIGRATION_NAME = '016_create_retention_tombstone';
+export const REQUIRED_MIGRATION_NAME = '017_create_setup_draft';
 
 export const MIGRATIONS: ReadonlyArray<MigrationOperation> = [
   {
@@ -328,6 +328,22 @@ export const MIGRATIONS: ReadonlyArray<MigrationOperation> = [
         purged_by VARCHAR(191) NOT NULL,
         purged_at VARCHAR(40) NOT NULL,
         PRIMARY KEY (installation_id, routine_id)
+      )
+    `.trim(),
+  },
+  {
+    name: '017_create_setup_draft',
+    // Setup drafts are scoped to one account; nothing in a draft creates commitments or Jira writes.
+    statement: `
+      CREATE TABLE IF NOT EXISTS setup_draft (
+        installation_id VARCHAR(191) NOT NULL,
+        owner_actor_id VARCHAR(191) NOT NULL,
+        draft_id VARCHAR(191) NOT NULL,
+        environment VARCHAR(16) NOT NULL,
+        step INT NOT NULL DEFAULT 0,
+        payload_json MEDIUMTEXT NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        PRIMARY KEY (installation_id, owner_actor_id, draft_id)
       )
     `.trim(),
   },

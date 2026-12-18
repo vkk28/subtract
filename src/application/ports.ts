@@ -121,6 +121,15 @@ export interface CasUpdateParams {
   updatedAt: string;
 }
 
+export interface SetupDraftRow {
+  draftId: string;
+  ownerActorId: string;
+  environment: EnvironmentMode;
+  step: number;
+  draft: Record<string, unknown>;
+  updatedAt: string;
+}
+
 export interface CapturePart {
   captureId: string;
   routineId: string;
@@ -202,6 +211,11 @@ export interface TrialStore {
 
   saveJobCheckpoint(installationId: string, job: JobCheckpoint): Promise<void>;
   getJobCheckpoint(installationId: string, jobId: string): Promise<JobCheckpoint | null>;
+
+  /** Setup drafts scoped to the installation and the account that owns them (§6). */
+  saveSetupDraft(installationId: string, draft: SetupDraftRow): Promise<void>;
+  listSetupDrafts(installationId: string, ownerActorId: string): Promise<SetupDraftRow[]>;
+  deleteSetupDraft(installationId: string, ownerActorId: string, draftId: string): Promise<void>;
 
   /** Resumable capture parts (issue, changelog and worklog pages) under one capture ID (R02). */
   saveCapturePart(installationId: string, part: CapturePart): Promise<void>;
@@ -311,6 +325,10 @@ export interface WorkSource {
   getCreateMeta(params: { actorId: string; projectKey: string; issueTypeId: string }): Promise<JiraCreateMeta>;
   getTransitions(params: { actorId: string; issueId: string }): Promise<Array<{ id: string; name: string; toStatus: string }>>;
   canAccessAnchor(params: { actorId: string; kind: string; id: string }): Promise<boolean>;
+  /** Resolves Atlassian account IDs to active accounts visible to the actor (unknown IDs are omitted). */
+  resolveAccounts(params: { actorId: string; accountIds: string[] }): Promise<Array<{ accountId: string; displayName: string; active: boolean }>>;
+  /** People search for owner/recipient pickers (requires read:jira-user). */
+  searchPeople(params: { actorId: string; query: string; maxResults?: number }): Promise<Array<{ accountId: string; displayName: string }>>;
 }
 
 export interface WorkWriter {

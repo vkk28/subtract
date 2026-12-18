@@ -86,6 +86,30 @@ export class FakeJiraAdapter implements WorkSource, WorkWriter {
     return !(this.faults.revokedActors?.has(params.actorId) ?? false);
   }
 
+  /** Accounts known to this fake site (tests add more). Unknown IDs are treated as non-existent. */
+  readonly accounts = new Map<string, { displayName: string; active: boolean }>();
+
+  async resolveAccounts(params: { actorId: string; accountIds: string[] }) {
+    this.checkActor(params.actorId);
+    return params.accountIds
+      .map((id) => {
+        const known = this.accounts.get(id);
+        if (known) return { accountId: id, ...known };
+        // Test convenience: "user-*" accounts exist and are active unless registered otherwise.
+        return id.startsWith('user-') ? { accountId: id, displayName: id, active: true } : null;
+      })
+      .filter((x): x is { accountId: string; displayName: string; active: boolean } => x !== null);
+  }
+
+  async searchPeople(params: { actorId: string; query: string; maxResults?: number }) {
+    this.checkActor(params.actorId);
+    const q = params.query.toLowerCase();
+    return [...this.accounts.entries()]
+      .filter(([, v]) => v.active && v.displayName.toLowerCase().includes(q))
+      .slice(0, params.maxResults ?? 20)
+      .map(([accountId, v]) => ({ accountId, displayName: v.displayName }));
+  }
+
   async checkPermissions(params: { permissions: string[]; actorId: string }) {
     this.checkActor(params.actorId);
     const denied = params.permissions.filter((p) => this.faults.deniedPermissions?.includes(p));

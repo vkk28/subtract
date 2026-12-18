@@ -17,6 +17,7 @@ import type {
   RoutineHeadRow,
   RoutineVersionRow,
   RunRecord,
+  SetupDraftRow,
   SnapshotPayload,
   TrialStore,
 } from '../../application/ports';
@@ -819,6 +820,32 @@ export class ForgeSqlTrialStore implements TrialStore {
     return rows[0] ? (JSON.parse(rows[0].payload_json) as JobCheckpoint) : null;
   }
 
+  async saveSetupDraft(installationId: string, draft: SetupDraftRow): Promise<void> {
+    await this.exec.update(
+      `REPLACE INTO setup_draft (installation_id, owner_actor_id, draft_id, environment, step, payload_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [installationId, draft.ownerActorId, draft.draftId, draft.environment, draft.step, JSON.stringify(draft.draft), draft.updatedAt],
+    );
+  }
+
+  async listSetupDrafts(installationId: string, ownerActorId: string): Promise<SetupDraftRow[]> {
+    const rows = await this.exec.query<Record<string, unknown>>(
+      `SELECT * FROM setup_draft WHERE installation_id = ? AND owner_actor_id = ? ORDER BY updated_at DESC LIMIT 50`,
+      [installationId, ownerActorId],
+    );
+    return rows.map((r) => ({
+      draftId: String(r.draft_id),
+      ownerActorId: String(r.owner_actor_id),
+      environment: r.environment as SetupDraftRow['environment'],
+      step: Number(r.step),
+      draft: JSON.parse(String(r.payload_json)) as Record<string, unknown>,
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  async deleteSetupDraft(installationId: string, ownerActorId: string, draftId: string): Promise<void> {
+    await this.exec.update(`DELETE FROM setup_draft WHERE installation_id = ? AND owner_actor_id = ? AND draft_id = ?`, [installationId, ownerActorId, draftId]);
+  }
+
   async saveCapturePart(installationId: string, part: CapturePart): Promise<void> {
     await this.exec.update(
       `REPLACE INTO capture_part (
@@ -896,6 +923,9 @@ export class ForgeSqlTrialStore implements TrialStore {
       'routine_head',
     ];
     for (const t of tables) {
+      await this.exec.update(`DELETE FROM ${t} WHERE installation_id = ?`, [installationId]);
+    }
+    for (const t of ['setup_draft', 'response_record', 'capture_part', 'shared_task', 'notification', 'routine_archive']) {
       await this.exec.update(`DELETE FROM ${t} WHERE installation_id = ?`, [installationId]);
     }
   }

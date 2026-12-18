@@ -402,12 +402,18 @@ export interface QuestionPriority {
   mandatory: boolean;
   changesRequiredAction: boolean;
   effortDeltaMinutes: number;
+  /** Plain explanation of both outcomes, including genuine cost ties. */
+  explanation: string;
+  /** Role whose work the answer affects. */
+  affectedRole: string;
   branches: Array<{
     answerLabel: string;
     answerValue: string;
     minutes: number | null;
     proofStatus: ProofStatus;
     planKey: string | null;
+    /** Readable plan for this answer, e.g. "History review + Jade check". */
+    planSummary?: string;
   }>;
 }
 

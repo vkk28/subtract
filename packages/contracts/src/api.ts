@@ -70,6 +70,10 @@ export const RESOLVER_COMMANDS = [
   'listJiraProjects',
   'listJiraFields',
   'resolveContext',
+  'saveSetupDraft',
+  'listSetupDrafts',
+  'deleteSetupDraft',
+  'listPeople',
 ] as const;
 
 export type ResolverCommand = (typeof RESOLVER_COMMANDS)[number];

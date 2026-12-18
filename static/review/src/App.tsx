@@ -36,6 +36,7 @@ const EMPTY_OVERRIDES: WhatIfOverride = {
   forcedChoices: {},
   routeConfirmed: {},
   missingReplyKeys: [],
+  requestChanges: [],
 };
 
 export function App() {

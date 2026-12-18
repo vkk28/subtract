@@ -1,4 +1,4 @@
-import api, { route, type APIResponse, type RequestInit, type Route } from '@forge/api';
+import api, { assumeTrustedRoute, route, type APIResponse, type RequestInit, type Route } from '@forge/api';
 import type { EventRecord } from '@subtract/contracts';
 import type {
   JiraChangelogPage,
@@ -407,6 +407,36 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
       assigneeId: i.fields?.assignee?.accountId ?? null,
       labels: i.fields?.labels ?? [],
     }));
+  }
+
+  async resolveAccounts(params: { accountIds: string[] }): Promise<Array<{ accountId: string; displayName: string; active: boolean }>> {
+    const ids = [...new Set(params.accountIds)].filter((id) => /^[A-Za-z0-9:_-]{1,128}$/.test(id)).slice(0, 200);
+    const out: Array<{ accountId: string; displayName: string; active: boolean }> = [];
+    for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50);
+      const qs = chunk.map((id) => `accountId=${encodeURIComponent(id)}`).join('&');
+      const resp = await executeProductCall(
+        // Each account ID is validated against a strict pattern and URI-encoded above.
+        () => this.requestJira(assumeTrustedRoute(`/rest/api/3/user/bulk?${qs}&maxResults=50`), { method: 'GET', headers: { Accept: 'application/json' } }),
+        { idempotent: true, operationName: 'resolveAccounts', sleep: this.sleep },
+      );
+      const data = (await resp.json()) as { values?: Array<{ accountId: string; displayName?: string; active?: boolean }> };
+      for (const u of data.values ?? []) out.push({ accountId: u.accountId, displayName: u.displayName ?? u.accountId, active: u.active !== false });
+    }
+    return out;
+  }
+
+  async searchPeople(params: { query: string; maxResults?: number }): Promise<Array<{ accountId: string; displayName: string }>> {
+    const q = params.query.trim().slice(0, 100);
+    if (q.length < 2) return [];
+    const resp = await executeProductCall(
+      () => this.requestJira(route`/rest/api/3/user/search?query=${q}&maxResults=${String(Math.min(params.maxResults ?? 20, 50))}`, { method: 'GET', headers: { Accept: 'application/json' } }),
+      { idempotent: true, operationName: 'searchPeople', sleep: this.sleep },
+    );
+    const data = (await resp.json()) as Array<{ accountId: string; displayName?: string; active?: boolean; accountType?: string }>;
+    return (Array.isArray(data) ? data : [])
+      .filter((u) => u.active !== false && (u.accountType ?? 'atlassian') === 'atlassian')
+      .map((u) => ({ accountId: u.accountId, displayName: u.displayName ?? u.accountId }));
   }
 
   async getWorklogs(params: { issueId: string }): Promise<JiraWorklogRecord[]> {

@@ -13,6 +13,7 @@ import type {
   RoutineHeadRow,
   RoutineVersionRow,
   RunRecord,
+  SetupDraftRow,
   SnapshotPayload,
   TrialStore,
 } from '../../application/ports';
@@ -40,6 +41,7 @@ interface SerializedState {
   audits: Array<[string, AuditEvent]>;
   jobs: Array<[string, JobCheckpoint]>;
   captureParts?: Array<[string, CapturePart]>;
+  setupDrafts?: Array<[string, SetupDraftRow]>;
 }
 
 function clone<T>(v: T): T {
@@ -61,6 +63,7 @@ export class LocalTrialStore implements TrialStore {
   private readonly audits = new Map<string, AuditEvent>();
   private readonly jobs = new Map<string, JobCheckpoint>();
   private readonly captureParts = new Map<string, CapturePart>();
+  private readonly setupDrafts = new Map<string, SetupDraftRow>();
   private readonly migrationDriver: MigrationDriver;
   private readonly onPersist?: (json: string) => void;
   private schemaReadyOverride?: boolean;
@@ -106,6 +109,7 @@ export class LocalTrialStore implements TrialStore {
       audits: [...this.audits.entries()],
       jobs: [...this.jobs.entries()],
       captureParts: [...this.captureParts.entries()],
+      setupDrafts: [...this.setupDrafts.entries()],
     };
     return JSON.stringify(data);
   }
@@ -141,6 +145,8 @@ export class LocalTrialStore implements TrialStore {
       for (const [k, v] of data.jobs ?? []) this.jobs.set(k, v);
       this.captureParts.clear();
       for (const [k, v] of data.captureParts ?? []) this.captureParts.set(k, v);
+      this.setupDrafts.clear();
+      for (const [k, v] of data.setupDrafts ?? []) this.setupDrafts.set(k, v);
     } catch {
       // ignore corrupt persisted snapshot and let sample re-seed cleanly
     }
@@ -479,6 +485,23 @@ export class LocalTrialStore implements TrialStore {
     return j ? clone(j) : null;
   }
 
+  async saveSetupDraft(installationId: string, draft: SetupDraftRow): Promise<void> {
+    this.setupDrafts.set(this.k(installationId, draft.ownerActorId, draft.draftId), clone(draft));
+    this.persist();
+  }
+
+  async listSetupDrafts(installationId: string, ownerActorId: string): Promise<SetupDraftRow[]> {
+    const prefix = `${installationId}\u0000${ownerActorId}\u0000`;
+    const out: SetupDraftRow[] = [];
+    for (const [k, d] of this.setupDrafts.entries()) if (k.startsWith(prefix)) out.push(clone(d));
+    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async deleteSetupDraft(installationId: string, ownerActorId: string, draftId: string): Promise<void> {
+    this.setupDrafts.delete(this.k(installationId, ownerActorId, draftId));
+    this.persist();
+  }
+
   async saveCapturePart(installationId: string, part: CapturePart): Promise<void> {
     // Idempotent per (capture, kind, part number): a retried page overwrites itself with identical content.
     this.captureParts.set(this.k(installationId, part.captureId, part.kind, part.partNumber), clone(part));
@@ -534,6 +557,7 @@ export class LocalTrialStore implements TrialStore {
       this.jobs,
       this.captureParts,
       this.actionMeta,
+      this.setupDrafts,
     ]) {
       for (const k of [...m.keys()]) {
         if (k.startsWith(prefix)) m.delete(k);

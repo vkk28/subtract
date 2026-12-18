@@ -147,6 +147,23 @@ export function explain(
   };
 }
 
+/** Readable plan summary from the config's own labels, e.g. "Shared Jira history review + Jade check". */
+export function summarizePlan(plan: CandidatePlan, config: RoutineConfig): string {
+  const delivery = config.choiceGroups.find((g) => g.kind === 'DELIVERY');
+  const del = delivery?.options.find((o) => o.id === plan.selectedChoices[delivery.id]);
+  const parts: string[] = [];
+  if (del) parts.push(del.label);
+  const scopeLabel = (id: string) => config.scopes.find((s) => s.id === id)?.label ?? id;
+  const checks = Object.entries(plan.modeByScope).filter(([, m]) => m === 'CHECK').map(([s]) => scopeLabel(s));
+  const fulls = Object.entries(plan.modeByScope).filter(([, m]) => m === 'FULL').map(([s]) => scopeLabel(s));
+  const total = Object.keys(plan.modeByScope).length;
+  if (fulls.length === total && total > 0) parts.push('all full packs');
+  else if (fulls.length > 0) parts.push(`${fulls.join(', ')} full`);
+  if (checks.length === total && total > 0) parts.push('checks from every group');
+  else if (checks.length > 0) parts.push(`${checks.join(', ')} check`);
+  return parts.join(' + ');
+}
+
 /**
  * Ranks unresolved origins, requirements, and routes by value of information (§6.5):
  * 1. Exposes a change in required actions / chosen plan
@@ -185,6 +202,7 @@ export function prioritizeQuestions(config: RoutineConfig, period: PeriodWindow)
         minutes: res.chosenPlan?.recurringMinutes ?? null,
         proofStatus: res.proofStatus,
         planKey: res.chosenPlan?.planKey ?? null,
+        planSummary: res.chosenPlan ? summarizePlan(res.chosenPlan, config) : undefined,
       };
     });
 
@@ -203,6 +221,8 @@ export function prioritizeQuestions(config: RoutineConfig, period: PeriodWindow)
       mandatory: rule.origin === 'UNKNOWN' || !rule.confirmed,
       changesRequiredAction: planKeys.size > 1,
       effortDeltaMinutes: delta,
+      explanation: '',
+      affectedRole: 'PRODUCER',
       branches,
     });
   }
@@ -237,6 +257,8 @@ export function prioritizeQuestions(config: RoutineConfig, period: PeriodWindow)
       mandatory: req.hardControl || !req.confirmed,
       changesRequiredAction: planKeys.size > 1,
       effortDeltaMinutes: delta,
+      explanation: '',
+      affectedRole: req.recipientRole,
       branches,
     });
   }
@@ -271,8 +293,25 @@ export function prioritizeQuestions(config: RoutineConfig, period: PeriodWindow)
       mandatory: route.requiresOwnerConfirmation,
       changesRequiredAction: planKeys.size > 1,
       effortDeltaMinutes: delta,
+      explanation: '',
+      affectedRole: 'COORDINATOR',
       branches,
     });
+  }
+
+  for (const q of questions) {
+    const [a, b] = q.branches;
+    const fmt = (x?: QuestionPriority['branches'][number]) =>
+      !x ? 'unknown' : x.minutes === null ? `“${x.answerLabel}”: no supported plan` : `“${x.answerLabel}”: ${x.minutes} min${x.planSummary ? ` (${x.planSummary})` : ''}`;
+    if (!a || !b) {
+      q.explanation = 'Only one answer is possible.';
+    } else if (!q.changesRequiredAction) {
+      q.explanation = `Both answers lead to the same plan and the same effort (${a.minutes ?? '—'} min), so this answer does not change anyone's work today.${q.mandatory ? ' It is still required before approval.' : ''}`;
+    } else if (q.effortDeltaMinutes === 0) {
+      q.explanation = `Both answers cost the same (${a.minutes ?? '—'} min) but change who does the work: ${fmt(a)}; ${fmt(b)}.`;
+    } else {
+      q.explanation = `${fmt(a)}; ${fmt(b)}. The answer changes the required work by ${q.effortDeltaMinutes} min.`;
+    }
   }
 
   questions.sort((a, b) => {

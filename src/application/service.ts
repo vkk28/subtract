@@ -27,6 +27,11 @@ import {
   ResetSampleInputSchema,
   ResolveContextInputSchema,
   RestoreInputSchema,
+  SaveSetupDraftInputSchema,
+  ListSetupDraftsInputSchema,
+  DeleteSetupDraftInputSchema,
+  type RoutineSetup,
+  type RequirementSchedule,
   SampleClockInputSchema,
   SaveVersionInputSchema,
   SealReferenceInputSchema,
@@ -68,6 +73,7 @@ import {
   replay,
   replayPolicy,
   applyRequestChange,
+  buildRoutineFromSetup,
   score,
   type CandidatePlan,
   type ComparisonResult,
@@ -156,6 +162,26 @@ export function bindPlaceholderActor(config: RoutineConfig, placeholder: string,
     routes: config.routes.map((r) => ({ ...r, owner: sub(r.owner) })),
     requirements: config.requirements.map((r) => ({ ...r, recipientActorId: sub(r.recipientActorId) })),
     recoveryPolicy: { ...config.recoveryPolicy, backupOwnerId: sub(config.recoveryPolicy.backupOwnerId) },
+  };
+}
+
+/** Binds the "self" placeholder in setup answers to the authenticated creator. */
+export function bindSetupSelf(setup: RoutineSetup, actorId: string): RoutineSetup {
+  const sub = (id: string) => (id === LIVE_SELF_PLACEHOLDER ? actorId : id);
+  const subOpt = (id?: string) => (id === undefined ? undefined : sub(id));
+  return {
+    ...setup,
+    coordinatorId: sub(setup.coordinatorId),
+    evaluatorIds: setup.evaluatorIds.map(sub),
+    backupId: subOpt(setup.backupId),
+    people: setup.people.map((p) => ({ ...p, actorId: sub(p.actorId), backupFor: p.backupFor.map(sub) })),
+    groups: setup.groups.map((g) => ({ ...g, ownerId: sub(g.ownerId), backupOwnerId: subOpt(g.backupOwnerId), originConfirmedBy: subOpt(g.originConfirmedBy) })),
+    outputs: setup.outputs.map((o) => ({ ...o, ownerId: sub(o.ownerId), recipientActorId: sub(o.recipientActorId) })),
+    alternatives: {
+      history: setup.alternatives.history ? { ...setup.alternatives.history, ownerId: sub(setup.alternatives.history.ownerId) } : null,
+      snapshot: setup.alternatives.snapshot ? { ...setup.alternatives.snapshot, ownerId: sub(setup.alternatives.snapshot.ownerId) } : null,
+    },
+    close: setup.close ? { ...setup.close, recipientActorId: sub(setup.close.recipientActorId) } : null,
   };
 }
 
@@ -1510,6 +1536,69 @@ export class SubtractService {
     return out.sort((a, b) => rank(a.matchReason) - rank(b.matchReason) || a.title.localeCompare(b.title));
   }
 
+  async saveSetupDraft(ctx: TrustedContext, raw: unknown) {
+    const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'SAMPLE' ? 'SAMPLE' : 'LIVE';
+    return this.wrap(ctx, preMode, async (correlationId) => {
+      const input = this.parseOrThrow(SaveSetupDraftInputSchema, raw);
+      assertContextMatchesMode(ctx, input.mode);
+      await this.ensureSchemaReadyForLive(input.mode);
+      const actorId = resolveEffectiveActor(ctx, input.mode);
+      const { store, tenantKey } = this.resolveStore(ctx, input.mode);
+      const size = new TextEncoder().encode(JSON.stringify(input.draft)).length;
+      if (size > 200_000) throw new AppError('VALIDATION_ERROR', 'This draft is too large to save.', { retryable: false });
+      const draftId = input.draftId ?? makeOpaqueId('draft');
+      const nowIso = this.resolveClock(ctx, input.mode).now();
+      await store.saveSetupDraft(tenantKey, { draftId, ownerActorId: actorId, environment: input.mode, step: input.step, draft: input.draft, updatedAt: nowIso });
+      return {
+        data: { draftId, savedAt: nowIso },
+        meta: { revision: 0, mode: input.mode, evidenceStatus: 'PENDING', nextActions: ['createRoutine'], correlationId, now: nowIso, schemaReady: true },
+      };
+    });
+  }
+
+  async listSetupDrafts(ctx: TrustedContext, raw: unknown) {
+    const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'SAMPLE' ? 'SAMPLE' : 'LIVE';
+    return this.wrap(ctx, preMode, async (correlationId) => {
+      const input = this.parseOrThrow(ListSetupDraftsInputSchema, raw ?? {});
+      assertContextMatchesMode(ctx, input.mode);
+      await this.ensureSchemaReadyForLive(input.mode);
+      const actorId = resolveEffectiveActor(ctx, input.mode);
+      const { store, tenantKey } = this.resolveStore(ctx, input.mode);
+      const drafts = (await store.listSetupDrafts(tenantKey, actorId)).filter((d) => d.environment === input.mode);
+      return {
+        data: { drafts: drafts.map((d) => ({ draftId: d.draftId, step: d.step, draft: d.draft, updatedAt: d.updatedAt })) },
+        meta: { revision: 0, mode: input.mode, evidenceStatus: 'PENDING', nextActions: ['saveSetupDraft'], correlationId, now: this.resolveClock(ctx, input.mode).now(), schemaReady: true },
+      };
+    });
+  }
+
+  async deleteSetupDraft(ctx: TrustedContext, raw: unknown) {
+    const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'SAMPLE' ? 'SAMPLE' : 'LIVE';
+    return this.wrap(ctx, preMode, async (correlationId) => {
+      const input = this.parseOrThrow(DeleteSetupDraftInputSchema, raw);
+      const actorId = resolveEffectiveActor(ctx, input.mode);
+      const { store, tenantKey } = this.resolveStore(ctx, input.mode);
+      await store.deleteSetupDraft(tenantKey, actorId, input.draftId);
+      return {
+        data: { deleted: true },
+        meta: { revision: 0, mode: input.mode, evidenceStatus: 'PENDING', nextActions: [], correlationId, now: this.resolveClock(ctx, input.mode).now(), schemaReady: true },
+      };
+    });
+  }
+
+  async listPeople(ctx: TrustedContext, raw: unknown) {
+    return this.wrap(ctx, 'LIVE', async (correlationId) => {
+      assertContextMatchesMode(ctx, 'LIVE');
+      const actorId = resolveEffectiveActor(ctx, 'LIVE');
+      const query = String((raw as { query?: unknown } | null)?.query ?? '').slice(0, 100);
+      const people = await this.deps.workSource.searchPeople({ actorId, query, maxResults: 20 });
+      return {
+        data: { people },
+        meta: { revision: 0, mode: 'LIVE', evidenceStatus: 'PENDING', nextActions: [], correlationId, now: this.deps.clock.now(), schemaReady: true },
+      };
+    });
+  }
+
   async resolveContext(ctx: TrustedContext, raw: unknown) {
     return this.wrap(ctx, 'LIVE', async (correlationId) => {
       const input = this.parseOrThrow(ResolveContextInputSchema, raw);
@@ -1528,9 +1617,21 @@ export class SubtractService {
   async createRoutine(ctx: TrustedContext, raw: unknown) {
     const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'SAMPLE' ? 'SAMPLE' : 'LIVE';
     return this.wrap(ctx, preMode, async (correlationId) => {
-      const input = this.parseOrThrow(CreateRoutineInputSchema, raw);
-      assertContextMatchesMode(ctx, input.mode);
-      const actorId = resolveEffectiveActor(ctx, input.mode);
+      const parsedInput = this.parseOrThrow(CreateRoutineInputSchema, raw);
+      assertContextMatchesMode(ctx, parsedInput.mode);
+      const actorId = resolveEffectiveActor(ctx, parsedInput.mode);
+      // The normal path builds the routine from the four setup answers; a full config is the advanced path.
+      let builtConfig: RoutineConfig;
+      if (parsedInput.setup) {
+        try {
+          builtConfig = buildRoutineFromSetup(bindSetupSelf(parsedInput.setup, actorId));
+        } catch (err) {
+          throw new AppError('VALIDATION_ERROR', err instanceof Error ? err.message : 'Setup answers are incomplete.', { retryable: false });
+        }
+      } else {
+        builtConfig = parsedInput.config!;
+      }
+      const input = { ...parsedInput, config: builtConfig };
       if (input.mode === 'LIVE') {
         assertNoSampleIdInLive('LIVE', [input.config.id, input.config.anchor?.id, input.config.coordinatorId], 'routine identifier');
         await this.ensureSchemaReadyForLive('LIVE');
@@ -1556,6 +1657,23 @@ export class SubtractService {
           if (perms.denied.length > 0) {
             throw new AppError('ACCESS_REQUIRED', `Missing Jira permission(s): ${perms.denied.join(', ')}.`, { retryable: false });
           }
+        }
+        // Every named owner, backup, recipient and evaluator must be a real, active Atlassian account.
+        const named = [...new Set(input.config.participants.map((p) => p.actorId).filter((id) => id !== LIVE_SELF_PLACEHOLDER && id !== actorId))];
+        if (named.length > 0) {
+          const resolved = await this.deps.workSource.resolveAccounts({ actorId, accountIds: named });
+          const active = new Map(resolved.filter((r) => r.active).map((r) => [r.accountId, r.displayName]));
+          const unknown = named.filter((id) => !active.has(id));
+          if (unknown.length > 0) {
+            throw new AppError('VALIDATION_ERROR', `${unknown.length} person(s) in this setup are not active Atlassian accounts you can see. Choose them from the people picker.`, {
+              retryable: false,
+              details: { unknownCount: unknown.length },
+            });
+          }
+          input.config = {
+            ...input.config,
+            participants: input.config.participants.map((p) => (active.has(p.actorId) ? { ...p, displayName: active.get(p.actorId)! } : p)),
+          };
         }
       }
 
@@ -1637,6 +1755,7 @@ export class SubtractService {
       );
 
       await this.recordAudit(store, tenantKey, config.id, 1, actorId, 'CREATE_ROUTINE', 'routine', 'Created routine', [planHash], 'OK', `Created routine ${config.title}`, correlationId, nowIso);
+      if (input.draftId) await store.deleteSetupDraft(tenantKey, actorId, input.draftId);
       const loaded = await this.loadRoutine(ctx, input.mode, config.id, actorId);
       const view = await this.assembleReviewView({ ctx, ...loaded, actorId });
       return { data: view, meta: this.buildMeta(view, correlationId) };
@@ -1860,21 +1979,70 @@ export class SubtractService {
           APPROVE_ROUTE: 'CONFIRMED_BINDING' as const,
           REJECT_ROUTE: 'DISMISSED' as const,
         };
+        // Resolve the exact requirements this link governs: explicit mapping, existing source binding, or new ones.
+        const linked = (r: RoutineConfig['requirements'][number]) =>
+          Boolean(r.sourceRef) && (link.toAri.includes(r.sourceRef!) || r.sourceRef === link.id);
+        let targetIds = input.mapToRequirementIds ?? config.requirements.filter(linked).map((r) => r.id);
+        for (const id of targetIds) {
+          if (!config.requirements.some((r) => r.id === id)) throw new AppError('NOT_FOUND', 'A mapped requirement does not exist in this review.', { retryable: false });
+        }
+        const created: RoutineConfig['requirements'] = [];
+        if (input.decision !== 'DISMISS' && input.createForGroups?.length) {
+          for (const g of input.createForGroups) {
+            const scope = config.scopes.find((x) => x.id === g);
+            if (!scope) throw new AppError('NOT_FOUND', 'Unknown group in mapping.', { retryable: false });
+            const fullRoute = config.routes.find((r) => r.scope === g && r.evidenceClass === 'FULL_PACK' && r.outputFactKey.startsWith('full-pack:'));
+            if (!fullRoute) throw new AppError('VALIDATION_ERROR', `${scope.label} has no full-detail output that could satisfy this page.`, { retryable: false });
+            created.push({
+              id: `req-${link.id}-${g}`.slice(0, 190),
+              label: `${scope.label}: full detail for ${link.toTitle}`.slice(0, 200),
+              recipientRole: 'FINANCE',
+              recipientActorId: actorId,
+              ownerActorId: actorId,
+              audience: fullRoute.allowedAudiences[0] ?? 'close',
+              use: `Required by ${link.toTitle}.`.slice(0, 500),
+              scope: g,
+              predicate: 'full-pack',
+              requiredFactKey: fullRoute.outputFactKey,
+              cadence: input.decision === 'BINDING_WEEKLY' ? 'WEEKLY' : 'MONTHLY_CLOSE',
+              closeOnly: input.decision !== 'BINDING_WEEKLY',
+              ordinaryOnly: false,
+              requiredEvidenceClasses: ['FULL_PACK'],
+              hardControl: true,
+              permittedAudiences: fullRoute.allowedAudiences,
+              confirmed: true,
+              confirmedBy: actorId,
+              confirmedAt: nowIso,
+              sourceRef: link.id,
+              active: true,
+            });
+          }
+          targetIds = [...targetIds, ...created.map((r) => r.id)];
+        }
+        if (input.decision !== 'DISMISS' && targetIds.length === 0) {
+          throw new AppError('VALIDATION_ERROR', 'Choose which specific requirement(s) this page governs, or create one for the affected groups.', {
+            retryable: false,
+            nextAction: 'Map the page to requirements; nothing is selected by category.',
+          });
+        }
+        const targets = new Set(targetIds);
+        const schedule = (cadence: 'WEEKLY' | 'MONTHLY_CLOSE'): RequirementSchedule =>
+          cadence === 'WEEKLY' ? { kind: 'EVERY_OCCURRENCE', dates: [], exceptDates: [] } : { kind: 'CLOSE_ONLY', dates: [], exceptDates: [] };
         nextConfig = {
           ...nextConfig,
           discoveryLinks: config.discoveryLinks.map((l) =>
-            l.id === input.discoveryLinkId
-              ? { ...l, status: statusMap[input.decision], confirmedBy: actorId, confirmedAt: nowIso }
-              : l,
+            l.id === input.discoveryLinkId ? { ...l, status: statusMap[input.decision], confirmedBy: actorId, confirmedAt: nowIso } : l,
           ),
-          requirements: config.requirements.map((r) => {
-            if (r.sourceRef && (link.toAri.includes(r.sourceRef) || r.sourceRef === link.id || r.recipientActorId === link.ownerActorId)) {
-              if (input.decision === 'BINDING_WEEKLY') return { ...r, active: true, cadence: 'WEEKLY', closeOnly: false, confirmed: true, confirmedBy: actorId, confirmedAt: nowIso };
-              if (input.decision === 'BINDING_CLOSE_ONLY') return { ...r, active: true, cadence: 'MONTHLY_CLOSE', closeOnly: true, confirmed: true, confirmedBy: actorId, confirmedAt: nowIso };
-              if (input.decision === 'DISMISS') return { ...r, active: false, confirmed: true, confirmedBy: actorId, confirmedAt: nowIso };
-            }
-            return r;
-          }),
+          requirements: [
+            ...config.requirements.map((r) => {
+              if (!targets.has(r.id)) return r;
+              const bound = { ...r, sourceRef: r.sourceRef ?? link.id, confirmed: true, confirmedBy: actorId, confirmedAt: nowIso };
+              if (input.decision === 'BINDING_WEEKLY') return { ...bound, active: true, cadence: 'WEEKLY' as const, closeOnly: false, schedule: schedule('WEEKLY') };
+              if (input.decision === 'BINDING_CLOSE_ONLY') return { ...bound, active: true, cadence: 'MONTHLY_CLOSE' as const, closeOnly: true, schedule: schedule('MONTHLY_CLOSE') };
+              return bound;
+            }),
+            ...created,
+          ],
         };
         summary = `Owner confirmed discovery link (${link.toTitle}): ${input.decision}`;
       } else if (input.routeId) {
