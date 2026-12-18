@@ -11,6 +11,19 @@ interface ContextMenuSurfaceProps {
   selectedText: string;
   onBackToGlobal?: () => void;
   onRefresh: () => Promise<void>;
+  liveRoutines?: Array<{ reviewId: string; title: string }>;
+  onSelectRoutine?: (reviewId: string) => Promise<void>;
+  onViewUpdated?: (view: ReviewViewPayload) => void;
+}
+
+interface DiscoveredLink {
+  id: string;
+  toTitle: string;
+  toType?: string;
+  ownerActorId?: string;
+  ownerDisplayName?: string;
+  status: string;
+  pageVersion?: number;
 }
 
 export function ContextMenuSurface({
@@ -19,7 +32,12 @@ export function ContextMenuSurface({
   selectedText,
   onBackToGlobal,
   onRefresh,
+  liveRoutines = [],
+  onSelectRoutine,
+  onViewUpdated,
 }: ContextMenuSurfaceProps) {
+  const [graphMsg, setGraphMsg] = useState<string | null>(null);
+  const [graphBusy, setGraphBusy] = useState(false);
   const [cadence, setCadence] = useState<Cadence>('WEEKLY');
   const [occurrenceIndex, setOccurrenceIndex] = useState(0);
   const [pricing, setPricing] = useState<RovoPriceRequestOutput | null>(null);
@@ -32,6 +50,47 @@ export function ContextMenuSurface({
     ? '2026-11-06'
     : view.periods[view.periods.length - 1]?.localDate ?? view.now.slice(0, 10);
   const financeLink = view.config.discoveryLinks.find((l) => l.toType === 'CONFLUENCE_PAGE');
+  const pageLinks: DiscoveredLink[] = isSample ? [] : view.config.discoveryLinks.filter((l) => l.toType === 'CONFLUENCE_PAGE');
+
+  const handleDiscover = async () => {
+    setGraphBusy(true);
+    setGraphMsg(null);
+    const res = await callCommand<{ links: DiscoveredLink[]; partial: boolean; warnings: string[]; graphAvailable: boolean }>('discoverUses', {
+      reviewId: view.reviewId,
+      mode: 'LIVE',
+      briefPageId: pageId,
+    });
+    if (res.ok) {
+      const found = res.data.links.filter((l) => l.toType === 'CONFLUENCE_PAGE').length;
+      setGraphMsg(
+        `Teamwork Graph: ${found} linked page(s)${res.data.partial ? ' (partial)' : ''}.${res.data.warnings.length ? ` ${res.data.warnings.join(' ')}` : ''}`,
+      );
+      await onRefresh();
+    } else {
+      setGraphMsg(`${res.error.code}: ${res.error.message}`);
+    }
+    setGraphBusy(false);
+  };
+
+  const handleConfirmLink = async (linkId: string, decision: 'BINDING_WEEKLY' | 'BINDING_CLOSE_ONLY' | 'DISMISS') => {
+    setGraphBusy(true);
+    setGraphMsg(null);
+    const res = await callCommand<ReviewViewPayload>('confirmUse', {
+      commandId: makeCmdId('use'),
+      expectedRevision: view.revision,
+      reviewId: view.reviewId,
+      mode: 'LIVE',
+      discoveryLinkId: linkId,
+      decision,
+    });
+    if (res.ok) {
+      onViewUpdated?.(res.data);
+      setGraphMsg(`Owner decision saved: ${decision}.`);
+    } else {
+      setGraphMsg(`${res.error.code}: ${res.error.message}`);
+    }
+    setGraphBusy(false);
+  };
   const existingBinding = view.config.confluenceBindings.find((b) => b.pageId === pageId);
   const pageVersionLabel = existingBinding ? `v${existingBinding.pageVersion}` : isSample ? 'v7' : 'current version';
 
@@ -42,7 +101,7 @@ export function ContextMenuSurface({
         reviewId: view.reviewId,
         cadence,
         startDate: pricingStartDate,
-        sampleActorId: view.actorId,
+        sampleActorId: isSample ? view.actorId : undefined,
       });
       if (active && res.ok) setPricing(res.data);
     };
@@ -50,7 +109,7 @@ export function ContextMenuSurface({
     return () => {
       active = false;
     };
-  }, [view.reviewId, view.actorId, cadence, pricingStartDate]);
+  }, [view.reviewId, view.actorId, cadence, pricingStartDate, isSample]);
 
   const handleBind = async () => {
     setBusy(true);
@@ -89,6 +148,21 @@ export function ContextMenuSurface({
             </button>
           ) : null}
         </div>
+
+        {!isSample && liveRoutines.length > 1 && onSelectRoutine ? (
+          <div className="field">
+            <label htmlFor="cm-routine">Live routine to price</label>
+            <select id="cm-routine" className="select" value={view.reviewId} onChange={(e) => void onSelectRoutine(e.target.value)}>
+              {liveRoutines.map((r) => (
+                <option key={r.reviewId} value={r.reviewId}>
+                  {r.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : !isSample ? (
+          <div className="muted">Routine: {view.config.title}</div>
+        ) : null}
 
         <div className="callout callout--info">
           <div className="muted">Selected phrase (page {pageId}, {pageVersionLabel}):</div>
@@ -132,7 +206,45 @@ export function ContextMenuSurface({
           </div>
         ) : null}
 
-        {financeLink ? (
+        {!isSample ? (
+          <div className="stack" data-testid="cm-graph">
+            <div className="row">
+              <button type="button" className="btn btn--sm" onClick={() => void handleDiscover()} disabled={graphBusy}>
+                {graphBusy ? 'Checking…' : 'Find linked pages (Teamwork Graph)'}
+              </button>
+            </div>
+            {graphMsg ? <div className="muted" role="status">{graphMsg}</div> : null}
+            {pageLinks.map((l) => {
+              const isOwner = l.ownerActorId === view.actorId;
+              return (
+                <div key={l.id} className="callout callout--warn">
+                  <div>
+                    <strong>{l.toTitle}</strong> • Owner: <strong>{l.ownerDisplayName ?? l.ownerActorId ?? 'unknown'}</strong> • Status: {l.status}
+                  </div>
+                  {l.status === 'SUGGESTED' ? (
+                    isOwner ? (
+                      <div className="row section-gap">
+                        <button type="button" className="btn btn--sm" onClick={() => void handleConfirmLink(l.id, 'BINDING_CLOSE_ONLY')} disabled={graphBusy}>
+                          Owner: needed at close only
+                        </button>
+                        <button type="button" className="btn btn--sm" onClick={() => void handleConfirmLink(l.id, 'BINDING_WEEKLY')} disabled={graphBusy}>
+                          Owner: needed every Friday
+                        </button>
+                        <button type="button" className="btn btn--sm" onClick={() => void handleConfirmLink(l.id, 'DISMISS')} disabled={graphBusy}>
+                          Owner: not a dependency
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="muted">Only the page owner can confirm this dependency.</div>
+                    )
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {financeLink && isSample ? (
           <div className="callout callout--warn">
             <strong>Teamwork Graph linked checklist:</strong> {financeLink.toTitle} (v{financeLink.pageVersion ?? 1}) • Owner:{' '}
             <strong>{financeLink.ownerDisplayName ?? financeLink.ownerActorId}</strong>. Only the owner can confirm the binding cadence.

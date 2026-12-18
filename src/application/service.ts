@@ -99,7 +99,7 @@ import {
   resolveSampleNamespace,
   type TrustedContext,
 } from './context';
-import { AppError, makeCorrelationId, makeOpaqueId, redactError } from './errors';
+import { AppError, describeUnexpectedError, makeCorrelationId, makeOpaqueId, redactError } from './errors';
 import {
   buildActionId,
   buildCorrelationMarker,
@@ -132,6 +132,28 @@ import {
 } from './sample';
 import { handleRovoExplainGap, handleRovoPriceRequest } from './rovo';
 import { handleCheckAutomationMode } from './automation';
+
+/** Placeholder actor used by the live setup form before the server knows the authenticated account. */
+export const LIVE_SELF_PLACEHOLDER = 'self';
+
+/** Rebinds every actor reference equal to `placeholder` to the authenticated `actorId` (server-trusted). */
+export function bindPlaceholderActor(config: RoutineConfig, placeholder: string, actorId: string): RoutineConfig {
+  const sub = (id: string | undefined) => (id === placeholder ? actorId : id);
+  const hasReal = config.participants.some((p) => p.actorId === actorId);
+  return {
+    ...config,
+    coordinatorId: sub(config.coordinatorId) ?? config.coordinatorId,
+    participants: config.participants
+      .filter((p) => !(hasReal && p.actorId === placeholder))
+      .map((p) => ({ ...p, actorId: sub(p.actorId) ?? p.actorId, isBackupFor: p.isBackupFor.map((b) => sub(b) ?? b) })),
+    scopes: config.scopes.map((s) => ({ ...s, ownerId: sub(s.ownerId) })),
+    steps: config.steps.map((s) => ({ ...s, owner: sub(s.owner) ?? s.owner })),
+    sourceRules: config.sourceRules.map((r) => ({ ...r, owner: sub(r.owner) ?? r.owner })),
+    routes: config.routes.map((r) => ({ ...r, owner: sub(r.owner) })),
+    requirements: config.requirements.map((r) => ({ ...r, recipientActorId: sub(r.recipientActorId) })),
+    recoveryPolicy: { ...config.recoveryPolicy, backupOwnerId: sub(config.recoveryPolicy.backupOwnerId) },
+  };
+}
 
 export interface ReviewViewPayload {
   reviewId: string;
@@ -933,7 +955,16 @@ export class SubtractService {
     } catch (err) {
       const payload = redactError(err, correlationId);
       // Redacted operational log only (duration/status/code/correlationId — never sensitive payloads!).
-      console.error(JSON.stringify({ level: 'error', code: payload.code, correlationId, mode, tenant: ctx.installationId.slice(0, 16) }));
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          code: payload.code,
+          correlationId,
+          mode,
+          tenant: ctx.installationId.slice(0, 16),
+          ...(err instanceof AppError ? {} : describeUnexpectedError(err)),
+        }),
+      );
       return { ok: false, error: payload };
     }
   }
@@ -1195,6 +1226,10 @@ export class SubtractService {
         }
       }
 
+      // Live setup forms use the placeholder actor "self"; bind it to the authenticated creator everywhere (§9.2).
+      if (input.mode === 'LIVE') {
+        input.config = bindPlaceholderActor(input.config, LIVE_SELF_PLACEHOLDER, actorId);
+      }
       // Bind creator as coordinator for this review (§9.2).
       const hasCreator = input.config.participants.some((p) => p.actorId === actorId);
       const config: RoutineConfig = {
@@ -2694,7 +2729,8 @@ export class SubtractService {
       const created = await writer.createIssue({
         actorId,
         projectKey: intent.projectKey,
-        issueTypeId: intent.issueTypeId,
+        // Use the project-valid type resolved by create metadata (team-managed projects have their own IDs).
+        issueTypeId: meta.issueTypeId || intent.issueTypeId,
         summary: intent.summary,
         description: intent.description,
         assigneeId: meta.allowsAssignee ? intent.assigneeId : null,

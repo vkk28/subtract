@@ -102,7 +102,7 @@ describe('ForgeJiraAdapter contract tests', () => {
     expect(calls2).toBe(1);
   });
 
-  it('distinguishes verified zero-edit issues from missing issues in bulkFetchChangelogs', async () => {
+  it('treats issues omitted from the final bulkFetchChangelogs page as verified zero-edit (live Jira behavior)', async () => {
     const adapter = new ForgeJiraAdapter({
       sleep: noSleep,
       requestJira: async () =>
@@ -120,15 +120,26 @@ describe('ForgeJiraAdapter contract tests', () => {
               ],
             },
             { issueId: '101', changeHistories: [] }, // verified zero edits
-            // 102 is omitted -> missingIssueIds!
+            // 102 is omitted: live Jira omits issues with no matching changelog entries.
           ],
         }),
     });
     const res = await adapter.bulkFetchChangelogs({ issueIds: ['100', '101', '102'], fieldIds: ['duedate'] });
     expect(res.events).toHaveLength(1);
     expect(res.events[0]?.subjectId).toBe('100');
-    expect(res.zeroEditIssueIds).toEqual(['101']);
-    expect(res.missingIssueIds).toEqual(['102']);
+    expect(res.zeroEditIssueIds).toEqual(['101', '102']);
+    expect(res.missingIssueIds).toEqual([]);
+  });
+
+  it('does not classify issues absent from a non-final bulkFetchChangelogs page', async () => {
+    const adapter = new ForgeJiraAdapter({
+      sleep: noSleep,
+      requestJira: async () => mockResp(200, { issueChangeLogs: [{ issueId: '100', changeHistories: [] }], nextPageToken: 'p2' }),
+    });
+    const res = await adapter.bulkFetchChangelogs({ issueIds: ['100', '101'], fieldIds: ['duedate'] });
+    expect(res.nextPageToken).toBe('p2');
+    expect(res.zeroEditIssueIds).toEqual(['100']);
+    expect(res.missingIssueIds).toEqual([]);
   });
 
   it('formats Atlassian Document Format paragraphs safely', () => {

@@ -189,13 +189,15 @@ export function TrialView({
               <button
                 type="button"
                 className="btn btn--primary"
-                disabled={!isCoordinator || !view.canApprove || busy}
+                disabled={!isCoordinator || busy || !view.planResult.chosenPlan || (!view.canApprove && !startInParallel)}
                 onClick={() => onProposeTrial(cycleKey, startInParallel)}
                 data-testid="propose-trial-btn"
               >
                 Propose trial ({formatMinutes(view.planResult.chosenPlan?.recurringMinutes ?? null)})
               </button>
-              {!view.canApprove ? <span className="muted">Resolve approval blocks in Repair first.</span> : null}
+              {!view.canApprove && !startInParallel ? (
+                <span className="muted">Resolve approval blocks in Repair first, or start in parallel validation to collect evidence.</span>
+              ) : null}
               {!isCoordinator ? <span className="muted">Only the coordinator can propose a trial.</span> : null}
             </div>
           </div>

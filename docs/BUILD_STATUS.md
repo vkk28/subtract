@@ -44,6 +44,15 @@
     - **Async Events v2/v3 consumer (`v2.2.0`):** `@forge/events` `3.0.13` returned `400 Bad Request` on `Queue.push` when `consumer` used legacy v1 `resolver:` syntax. Migrated both `consumer` modules in `manifest.yml` and `manifest.template.yml` to direct `function:` handlers (`migrationConsumer`, `computeConsumer` reading `event.body` with `timeoutSeconds: 120`).
     - **Concurrency key & multi-app tenant normalization (`v2.1.0`):** Sanitized `concurrency.key` to `^[a-zA-Z0-9_-]{1,64}$` in `src/adapters/forge/queue.ts` (using `'migrations'`), normalized `installationId` across Jira and Confluence invocations on the same site via `cloudId` in `src/handlers/runtime.ts`, added non-fatal direct `runMigrations` fallback + redacted structured logs, bumped Forge bridge `getContext()` timeout from 1.2 s to 5 s, and added `tests/contracts/runtime-queue.test.ts`.
     - **2027 live-mode dates & page version (`v2.3.0`):** Anchored `'2026-11-06'` / `v7` strictly to `SAMPLE` mode while `LIVE` mode uses the active period date (supporting Jan/Feb 2027 rollover) and the resolved Confluence page version.
+11. **Live walkthrough fixes (`v2.4.0` → `v2.18.0`, 2026-12-18; results in `docs/TESTING.md` §4):**
+    - **Forge SQL `LIMIT ?`:** Forge SQL rejected a bound `LIMIT` placeholder (`SQL_EXECUTION_ERROR`), so every live `createRoutine`/`openReview` returned `INTERNAL_ERROR`. `listAuditEvents` now inlines a clamped integer (`clampLimit`). Unexpected errors now log redacted diagnostics (`describeUnexpectedError`: error name/code, HTTP status, trace ID, leading SQL text only, scrubbed message and stack; no params, IDs, or emails).
+    - **Live capture UI:** the live review had no way to call `capturePage`. Added `LiveCapturePanel` (capture / refresh, `continueCapture` paging, captured items, date-change and blocked sets). The period is the one whose window contains now.
+    - **Bulk changelog omissions:** live `POST /rest/api/3/changelog/bulkfetch` omits issues with no matching edits, which were counted as missing (snapshot `INCOMPLETE`). Absent issues on the final page are now verified zero-edit.
+    - **Placeholder actor:** the live setup form's `self` placeholder was never bound to the signed-in account, so field-origin confirmation and scoped replies were impossible. `createRoutine` now rebinds `self` everywhere (`bindPlaceholderActor`), and the creator owns the default scope.
+    - **Confluence context menu:** it always rendered the sample (`v7`, `2026-11-06`). It now opens the user's most recently updated live routine (with a picker) and offers Teamwork Graph discovery plus owner-only confirmation.
+    - **Teamwork Graph:** queries used a non-existent `graphStore` wrapper and old type names. They now use the curated root fields and the `ConfluencePage` / `AtlassianUser` / `JiraWorkItem` types from the live SDL, `company_operation` operation names (`subtract_…`), and no edge `cursor` (the live API returned null for it). The page owner comes from the page node.
+    - **Parallel validation start:** **Propose trial** required approval-ready evidence even for parallel validation, which is how evidence gets collected. Parallel proposals are now allowed when a plan exists.
+    - **Project-specific issue types and auto-filled fields:** staging used issue type `10001` (absent in the team-managed project) and treated `reporter` (auto-filled by Jira) as unsupported. `getCreateMeta` resolves the project's own Task type, and required fields with defaults or `reporter` no longer block creation.
 
 ## Command Log (2026-12-17)
 
@@ -67,9 +76,13 @@
 | `npm run test:site` (with gitignored `.env`) | **Passed** — allowlist & `SUBTEST` guard verified |
 | `npm run verify && forge deploy --environment development --non-interactive` (2026-12-18) | **Passed** (exit 0) — `typecheck` 0 errors; `lint` 0/0; `vitest` **16/16 files, 77/77 tests**; `build` + 3 relative asset refs; `manifest:reduced` (4 scopes, placeholder `app.id`); `manifest:lint` + real `forge lint` **`No issues found.`** (0 errors, **0 warnings**); `playwright` **7/7 tests** (14.4 s); deployed **`2.3.0`** (**Runs on Atlassian** eligible) |
 
-## Remaining Live Checks (Interactive Inside-Iframe Walkthrough)
+| `npm run verify` + `forge deploy --environment development` (2026-12-18, live walkthrough) | **Passed** — `vitest` **16/16 files, 78/78 tests**; `build` + 3 relative asset refs; `forge lint` **`No issues found.`**; `playwright` **7/7**; deployed through **`2.18.0`** |
 
-- Open the installed SUBTRACT global page in Jira → **My Jira** (and approve personal OAuth consent if prompted) to confirm all 10 Forge SQL tables show ready (or click **Retry provisioning check** once).
-- Complete the 5-step interactive walkthrough in `docs/TESTING.md` §3 against the pre-created disposable `SUBTEST` project (`SUBTEST-1`–`SUBTEST-5`) and `SUBTEST` Confluence space (`SUBTRACT Operating Brief` → `Monthly Finance Close Checklist`).
+## Remaining Live Checks
+
+The 5-step walkthrough in `docs/TESTING.md` §3 was run live on 2026-12-18 (see §4 there). Still not observed live:
+- Restricted-user visibility (needs a second test account).
+- A linked follow-up via `commitActions`, and real trial expiry after `2026-12-25 17:00 UTC` (the clock must not be altered).
+- Rovo chat with the SUBTRACT Reviewer agent, Rovo Studio MCP, a real Automation rule in `SUBTEST`, and a `SKIP` output.
 - Run `npm ci` + `npm run verify` on Node 24 LTS before any production/Marketplace release (and upgrade `@forge/cli` when ready).
 - Run a supervised pilot (if desired) per `docs/PILOT.md` before quoting any measured outcomes.

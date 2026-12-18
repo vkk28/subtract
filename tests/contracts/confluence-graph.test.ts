@@ -58,14 +58,19 @@ describe('ForgeConfluenceAdapter & ForgeGraphAdapter contract tests', () => {
         seenFirst = Number(vars?.first ?? 0);
         return mockResp(200, {
           data: {
-            graphStore: {
-              confluencePageLinkedConfluencePages: {
-                edges: [
-                  { node: { id: 'ari:cloud:confluence:cloud-1:page/200', title: 'Finance Checklist' } },
-                  { node: null }, // inaccessible node
-                ],
-                pageInfo: { hasNextPage: true, endCursor: 'cur-1' },
-              },
+            confluencePageLinkedConfluencePages: {
+              edges: [
+                {
+                  node: {
+                    id: 'ari:cloud:confluence:cloud-1:page/200',
+                    pageId: '200',
+                    title: 'Finance Checklist',
+                    owner: { accountId: 'acc-claire', name: 'Claire' },
+                  },
+                },
+                { node: null }, // inaccessible node
+              ],
+              pageInfo: { hasNextPage: true, endCursor: 'cur-1' },
             },
           },
           errors: [{ message: 'Partial permission denial on one edge' }],
@@ -78,6 +83,7 @@ describe('ForgeConfluenceAdapter & ForgeGraphAdapter contract tests', () => {
     expect(res.partial).toBe(true);
     expect(res.hasNextPage).toBe(false); // repeated cursor 'cur-1' stopped!
     expect(res.links).toHaveLength(1);
+    expect(res.links[0]).toMatchObject({ ownerActorId: 'acc-claire', ownerDisplayName: 'Claire', status: 'SUGGESTED' });
     expect(res.warnings.some((w) => w.includes('Partial permission'))).toBe(true);
     expect(res.warnings.some((w) => w.includes('Repeated Teamwork Graph cursor'))).toBe(true);
   });
@@ -93,14 +99,13 @@ describe('ForgeConfluenceAdapter & ForgeGraphAdapter contract tests', () => {
       requestGraph: async () =>
         mockResp(200, {
           data: {
-            graphStore: {
-              jiraWorkItemHierarchy: {
-                edges: [
-                  { node: { id: 'ari:1', key: 'OPS-1', summary: 'Allowed', project: { key: 'OPS' } } },
-                  { node: { id: 'ari:2', key: 'SECRET-1', summary: 'Other', project: { key: 'SECRET' } } },
-                ],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+            jiraWorkItemHierarchy: {
+              edges: [
+                { node: { id: 'ari:1', key: 'OPS-1', summary: 'Allowed' } },
+                { node: { id: 'ari:2', key: 'SECRET-1', summary: 'Other' } },
+                { node: { id: 'ari:3', summary: 'No key' } },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         }),

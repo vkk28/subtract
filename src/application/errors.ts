@@ -64,3 +64,36 @@ export function redactError(err: unknown, correlationId: string): ErrorPayload {
     correlationId,
   };
 }
+
+/**
+ * Redacted diagnostics for unexpected (non-AppError) exceptions, for operational logs only.
+ * Strips quoted literals, long hex/digit runs, emails, and account-like IDs; never includes payloads.
+ */
+export function describeUnexpectedError(err: unknown): Record<string, unknown> {
+  const e = (err ?? {}) as {
+    name?: unknown;
+    code?: unknown;
+    message?: unknown;
+    stack?: unknown;
+    responseDetails?: { status?: unknown; traceId?: unknown };
+    statementHint?: unknown;
+  };
+  const scrub = (s: string) =>
+    s
+      .replace(/'[^']*'/g, "'?'")
+      .replace(/"[^"]*"/g, '"?"')
+      .replace(/[\w.+-]+@[\w.-]+/g, '<email>')
+      .replace(/\b[0-9a-f]{8,}(?:-[0-9a-f]{4,})*\b/gi, '<id>')
+      .replace(/\b\d{6,}\b/g, '<n>')
+      .replace(/\b[0-9]{6}:[0-9a-f-]{8,}\b/gi, '<id>');
+  const stack = typeof e.stack === 'string' ? e.stack.split('\n').slice(1, 5).map((l) => scrub(l.trim())) : undefined;
+  return {
+    errName: typeof e.name === 'string' ? e.name : typeof err,
+    errCode: typeof e.code === 'string' || typeof e.code === 'number' ? String(e.code).slice(0, 64) : undefined,
+    httpStatus: typeof e.responseDetails?.status === 'number' ? e.responseDetails.status : undefined,
+    traceId: typeof e.responseDetails?.traceId === 'string' ? e.responseDetails.traceId.slice(0, 64) : undefined,
+    statement: typeof e.statementHint === 'string' ? e.statementHint : undefined,
+    errMessage: scrub(String(e.message ?? err)).slice(0, 300),
+    at: stack,
+  };
+}

@@ -300,11 +300,20 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
       if (addedForIssue === 0) zeroEditIssueIds.push(issueId);
     }
 
-    const missingIssueIds = safeIds.filter((id) => !returnedIds.has(id));
+    // Live Jira omits issues that have no changelog entries for the requested fields, including on the
+    // final page. Permission failures reject the whole request (mapped by executeProductCall), so an issue
+    // absent from the last page has verified zero matching edits rather than missing history. On earlier
+    // pages an absent issue may still appear later, so it is neither missing nor zero-edit yet.
+    const nextPageToken = data.nextPageToken ?? null;
+    if (!nextPageToken) {
+      for (const id of safeIds) {
+        if (!returnedIds.has(id)) zeroEditIssueIds.push(id);
+      }
+    }
     return {
       events,
-      nextPageToken: data.nextPageToken ?? null,
-      missingIssueIds,
+      nextPageToken,
+      missingIssueIds: [],
       deniedIssueIds: [],
       zeroEditIssueIds,
     };
@@ -405,7 +414,7 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
 
   async getCreateMeta(params: { projectKey: string; issueTypeId: string }): Promise<JiraCreateMeta> {
     const pk = validateProjectKey(params.projectKey);
-    const itId = validateIssueIdOrKey(params.issueTypeId);
+    const itId = await this.resolveIssueTypeId(pk, validateIssueIdOrKey(params.issueTypeId));
     const resp = await executeProductCall(
       () =>
         this.requestJira(route`/rest/api/3/issue/createmeta/${pk}/issuetypes/${itId}`, {
@@ -415,12 +424,15 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
       { idempotent: true, operationName: 'getCreateMeta', sleep: this.sleep },
     );
     const data = (await resp.json()) as {
-      fields?: Array<{ fieldId?: string; required?: boolean }>;
-      values?: Array<{ fieldId?: string; required?: boolean }>;
+      fields?: Array<{ fieldId?: string; required?: boolean; hasDefaultValue?: boolean }>;
+      values?: Array<{ fieldId?: string; required?: boolean; hasDefaultValue?: boolean }>;
     };
     const fields = data.fields ?? data.values ?? [];
     const ids = new Set(fields.map((f) => f.fieldId ?? ''));
-    const requiredFields = fields.filter((f) => f.required && f.fieldId).map((f) => f.fieldId!);
+    // Required fields Jira fills itself (a default value, or reporter = calling user) don't block creation.
+    const requiredFields = fields
+      .filter((f) => f.required && f.fieldId && !f.hasDefaultValue && f.fieldId !== 'reporter')
+      .map((f) => f.fieldId!);
     return {
       projectKey: pk,
       issueTypeId: itId,
@@ -430,6 +442,33 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
       allowsDueDate: ids.size === 0 || ids.has('duedate'),
       metadataVersion: digestCanonical(requiredFields.sort()),
     };
+  }
+
+  /**
+   * Issue type IDs are project-specific (team-managed projects have their own). Keep the requested ID
+   * when the project offers it; otherwise use the project's "Task" type, then its first standard type.
+   */
+  private async resolveIssueTypeId(projectKey: string, requested: string): Promise<string> {
+    const resp = await executeProductCall(
+      () =>
+        this.requestJira(route`/rest/api/3/issue/createmeta/${projectKey}/issuetypes?maxResults=50`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        }),
+      { idempotent: true, operationName: 'listCreateIssueTypes', sleep: this.sleep },
+    );
+    const data = (await resp.json()) as {
+      issueTypes?: Array<{ id: string; name?: string; subtask?: boolean }>;
+      values?: Array<{ id: string; name?: string; subtask?: boolean }>;
+    };
+    const types = (data.issueTypes ?? data.values ?? []).filter((t) => t && t.id);
+    if (types.some((t) => String(t.id) === requested)) return requested;
+    const standard = types.filter((t) => !t.subtask);
+    const pick = standard.find((t) => (t.name ?? '').toLowerCase() === 'task') ?? standard[0];
+    if (!pick) {
+      throw new AppError('VALIDATION_ERROR', `Project ${projectKey} offers no creatable standard issue type.`, { retryable: false });
+    }
+    return String(pick.id);
   }
 
   async getTransitions(params: { issueId: string }) {

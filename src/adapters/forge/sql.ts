@@ -28,15 +28,36 @@ interface SqlExecutor {
   update(statement: string, params: unknown[]): Promise<number>;
 }
 
+export function clampLimit(limit: number, max: number): number {
+  const n = Math.trunc(Number(limit));
+  return Number.isFinite(n) ? Math.max(1, Math.min(max, n)) : 1;
+}
+
+/** Tags a Forge SQL failure with the statement's leading SQL text (never bound params) for redacted logs. */
+function tagStatement(err: unknown, statement: string): never {
+  if (err && typeof err === 'object') {
+    (err as { statementHint?: string }).statementHint = statement.replace(/\s+/g, ' ').trim().slice(0, 72);
+  }
+  throw err;
+}
+
 function createForgeSqlExecutor(): SqlExecutor {
   return {
     async query<T>(statement: string, params: unknown[]): Promise<T[]> {
-      const res = (await sql.prepare<T>(statement).bindParams(...params).execute()) as Result<T>;
-      return Array.isArray(res.rows) ? (res.rows as T[]) : [];
+      try {
+        const res = (await sql.prepare<T>(statement).bindParams(...params).execute()) as Result<T>;
+        return Array.isArray(res.rows) ? (res.rows as T[]) : [];
+      } catch (err) {
+        return tagStatement(err, statement);
+      }
     },
     async update(statement: string, params: unknown[]): Promise<number> {
-      const res = (await sql.prepare<UpdateQueryResponse>(statement).bindParams(...params).execute()) as Result<UpdateQueryResponse>;
-      return res.rows.affectedRows;
+      try {
+        const res = (await sql.prepare<UpdateQueryResponse>(statement).bindParams(...params).execute()) as Result<UpdateQueryResponse>;
+        return res.rows.affectedRows;
+      } catch (err) {
+        return tagStatement(err, statement);
+      }
     },
   };
 }
@@ -636,8 +657,9 @@ export class ForgeSqlTrialStore implements TrialStore {
 
   async listAuditEvents(installationId: string, routineId: string, limit = 100): Promise<AuditEvent[]> {
     const rows = await this.exec.query<Record<string, unknown>>(
-      `SELECT * FROM audit_event WHERE installation_id = ? AND routine_id = ? ORDER BY revision DESC, ordinal DESC LIMIT ?`,
-      [installationId, routineId, limit],
+      // Forge SQL rejects a bound placeholder for LIMIT, so inline a clamped integer instead.
+      `SELECT * FROM audit_event WHERE installation_id = ? AND routine_id = ? ORDER BY revision DESC, ordinal DESC LIMIT ${clampLimit(limit, 500)}`,
+      [installationId, routineId],
     );
     return rows.map((r) => ({
       id: String(r.event_id),

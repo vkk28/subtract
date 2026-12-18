@@ -130,7 +130,8 @@ export function LiveSetupView({ isForge, onOpenSample, onOpenLiveReview }: LiveS
         delivery: '17:00',
         closeRule: 'LAST_OCCURRENCE_OF_MONTH',
         participants: [{ actorId: 'self', displayName: 'Coordinator', roles: ['COORDINATOR'], scopes: ['default'] }],
-        scopes: [{ id: 'default', label: `${selectedProject} Scope` }],
+        // The creator owns the single default scope (bound server-side from "self") so scoped replies are possible.
+        scopes: [{ id: 'default', label: `${selectedProject} Scope`, ownerId: 'self' }],
         steps: [
           { id: 'st-full-default', label: `${selectedProject} full update`, owner: 'self', role: 'PRODUCER', scope: 'default', minutes: 60, elapsedMinutes: 60, isCurrent: true, kind: 'PREP' },
           { id: 'st-check-default', label: `${selectedProject} focused check`, owner: 'self', role: 'PRODUCER', scope: 'default', minutes: 15, elapsedMinutes: 15, isCurrent: false, kind: 'CHECK' },

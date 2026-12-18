@@ -12,37 +12,43 @@ export type RequestTeamworkGraphFn = (
 
 const MAX_GRAPH_PAGE_SIZE = 25; // §9.3 documented maximum of 25 items per page
 
+// Curated Teamwork Graph queries are root Query fields (no `graphStore` wrapper). Field and type names
+// were checked against the live /gateway/api/graphql/twg/schema SDL on 2026-12-18. Edge `cursor` is not
+// selected: the live API can return null for it (non-null violation); pagination uses pageInfo only.
 const LINKED_PAGES_QUERY = `
-query SubtractLinkedConfluencePages($id: ID!, $first: Int!, $after: String) {
-  graphStore {
-    confluencePageLinkedConfluencePages(id: $id, first: $first, after: $after) {
-      edges {
-        cursor
-        node {
+query subtract_linkedConfluencePages($id: ID!, $first: Int!, $after: String) {
+  confluencePageLinkedConfluencePages(id: $id, first: $first, after: $after) {
+    edges {
+      node {
+        __typename
+        ... on ConfluencePage {
           id
-          ... on ConfluencePage {
-            title
-            links { webui }
+          pageId
+          title
+          webUrl
+          owner {
+            ... on AtlassianUser {
+              accountId
+              name
+            }
           }
         }
       }
-      pageInfo { hasNextPage endCursor }
     }
+    pageInfo { hasNextPage endCursor }
   }
 }
 `;
 
 const PAGE_OWNERS_QUERY = `
-query SubtractConfluencePageOwners($id: ID!, $first: Int!) {
-  graphStore {
-    confluencePageOwners(id: $id, first: $first) {
-      edges {
-        node {
+query subtract_confluencePageOwners($id: ID!, $first: Int!) {
+  confluencePageOwners(id: $id, first: $first) {
+    edges {
+      node {
+        ... on AtlassianUser {
           id
-          ... on AtlassianAccountUser {
-            accountId
-            name
-          }
+          accountId
+          name
         }
       }
     }
@@ -51,25 +57,23 @@ query SubtractConfluencePageOwners($id: ID!, $first: Int!) {
 `;
 
 const JIRA_HIERARCHY_QUERY = `
-query SubtractJiraWorkItemHierarchy($id: ID!, $first: Int!, $after: String) {
-  graphStore {
-    jiraWorkItemHierarchy(id: $id, first: $first, after: $after) {
-      edges {
-        cursor
-        node {
+query subtract_jiraWorkItemHierarchy($id: ID!, $first: Int!, $after: String) {
+  jiraWorkItemHierarchy(id: $id, first: $first, after: $after) {
+    edges {
+      node {
+        ... on JiraWorkItem {
           id
-          ... on JiraIssue {
-            key
-            summary
-            project { key }
-          }
+          key
+          summary
         }
       }
-      pageInfo { hasNextPage endCursor }
     }
+    pageInfo { hasNextPage endCursor }
   }
 }
 `;
+
+type GraphOwner = { accountId?: string; name?: string } | null | undefined;
 
 export function buildConfluencePageAri(cloudId: string, pageId: string): string {
   return `ari:cloud:confluence:${cloudId}:page/${pageId}`;
@@ -124,20 +128,20 @@ export class ForgeGraphAdapter implements GraphDiscovery {
     const fromAri = buildConfluencePageAri(params.cloudId, params.pageId);
     const first = Math.max(1, Math.min(params.limit ?? MAX_GRAPH_PAGE_SIZE, MAX_GRAPH_PAGE_SIZE));
     const res = await this.runQuery<{
-      graphStore?: {
-        confluencePageLinkedConfluencePages?: {
-          edges?: Array<{ node?: { id?: string; title?: string; links?: { webui?: string } } | null }>;
-          pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
-        };
-      };
-    }>(LINKED_PAGES_QUERY, { id: fromAri, first, after: params.cursor ?? null }, 'SubtractLinkedConfluencePages');
+      confluencePageLinkedConfluencePages?: {
+        edges?: Array<{
+          node?: { id?: string; pageId?: string; title?: string; webUrl?: string; owner?: GraphOwner } | null;
+        } | null>;
+        pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+      } | null;
+    }>(LINKED_PAGES_QUERY, { id: fromAri, first, after: params.cursor ?? null }, 'subtract_linkedConfluencePages');
 
-    const conn = res.data?.graphStore?.confluencePageLinkedConfluencePages;
+    const conn = res.data?.confluencePageLinkedConfluencePages;
     const links: DiscoveryLink[] = [];
     let partial = res.partial;
 
     for (const edge of conn?.edges ?? []) {
-      const node = edge.node;
+      const node = edge?.node;
       if (!node?.id) {
         partial = true;
         continue;
@@ -153,7 +157,8 @@ export class ForgeGraphAdapter implements GraphDiscovery {
         relationship: 'links_to',
         status: node.title ? 'SUGGESTED' : 'INACCESSIBLE',
         disclosureLevel: node.title ? 'SHARED_SUMMARY' : 'PRIVATE',
-        sourceUrl: node.links?.webui,
+        sourceUrl: node.webUrl,
+        ...(node.owner?.accountId ? { ownerActorId: node.owner.accountId, ownerDisplayName: node.owner.name ?? node.owner.accountId } : {}),
       });
     }
 
@@ -171,16 +176,15 @@ export class ForgeGraphAdapter implements GraphDiscovery {
   async findConfluencePageOwners(params: { cloudId: string; pageId: string }) {
     const id = buildConfluencePageAri(params.cloudId, params.pageId);
     const res = await this.runQuery<{
-      graphStore?: {
-        confluencePageOwners?: {
-          edges?: Array<{ node?: { id?: string; accountId?: string; name?: string } | null }>;
-        };
-      };
-    }>(PAGE_OWNERS_QUERY, { id, first: 10 }, 'SubtractConfluencePageOwners');
+      confluencePageOwners?: {
+        edges?: Array<{ node?: { id?: string; accountId?: string; name?: string } | null } | null>;
+      } | null;
+    }>(PAGE_OWNERS_QUERY, { id, first: 10 }, 'subtract_confluencePageOwners');
 
     const owners: Array<{ actorId: string; displayName: string }> = [];
-    for (const edge of res.data?.graphStore?.confluencePageOwners?.edges ?? []) {
-      const n = edge.node;
+    // Null owner nodes (e.g. app accounts) are skipped rather than failing discovery.
+    for (const edge of res.data?.confluencePageOwners?.edges ?? []) {
+      const n = edge?.node;
       const actorId = n?.accountId ?? n?.id?.split('/').pop();
       if (actorId) {
         owners.push({ actorId, displayName: n?.name ?? actorId });
@@ -201,26 +205,26 @@ export class ForgeGraphAdapter implements GraphDiscovery {
     const allowed = params.allowedProjectKeys ? new Set(params.allowedProjectKeys.map((k) => k.toUpperCase())) : null;
 
     const res = await this.runQuery<{
-      graphStore?: {
-        jiraWorkItemHierarchy?: {
-          edges?: Array<{ node?: { id?: string; key?: string; summary?: string; project?: { key?: string } } | null }>;
-          pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
-        };
-      };
-    }>(JIRA_HIERARCHY_QUERY, { id: fromAri, first, after: params.cursor ?? null }, 'SubtractJiraWorkItemHierarchy');
+      jiraWorkItemHierarchy?: {
+        edges?: Array<{ node?: { id?: string; key?: string; summary?: string } | null } | null>;
+        pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+      } | null;
+    }>(JIRA_HIERARCHY_QUERY, { id: fromAri, first, after: params.cursor ?? null }, 'subtract_jiraWorkItemHierarchy');
 
-    const conn = res.data?.graphStore?.jiraWorkItemHierarchy;
+    const conn = res.data?.jiraWorkItemHierarchy;
     const links: DiscoveryLink[] = [];
     let partial = res.partial;
 
     for (const edge of conn?.edges ?? []) {
-      const node = edge.node;
+      const node = edge?.node;
       if (!node?.id) {
         partial = true;
         continue;
       }
-      if (allowed && node.project?.key && !allowed.has(node.project.key.toUpperCase())) {
-        continue; // Bound traversal to configured projects (§9.3).
+      // JiraWorkItem exposes no project field; the project key is the issue key prefix.
+      const projectKey = node.key?.includes('-') ? node.key.slice(0, node.key.lastIndexOf('-')) : undefined;
+      if (allowed && (!projectKey || !allowed.has(projectKey.toUpperCase()))) {
+        continue; // Bound traversal to configured projects (§9.3); unknown project = excluded.
       }
       links.push({
         id: `disc-g-${sha256Hex(`${fromAri}|${node.id}`).slice(0, 16)}`,

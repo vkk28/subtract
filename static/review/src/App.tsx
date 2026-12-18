@@ -12,11 +12,19 @@ import { Header, type TabKey } from './components/Header.js';
 import { ImpactView } from './components/ImpactView.js';
 import { IssuePanelSurface } from './components/IssuePanelSurface.js';
 import { LandingView } from './components/LandingView.js';
+import { LiveCapturePanel } from './components/LiveCapturePanel.js';
 import { LiveSetupView } from './components/LiveSetupView.js';
 import { RehearseView } from './components/RehearseView.js';
 import { RepairView } from './components/RepairView.js';
 import { TrialView } from './components/TrialView.js';
 import { formatMinutes } from './utils/format.js';
+
+interface LiveRoutineSummary {
+  reviewId: string;
+  title: string;
+  updatedAt: string;
+  environment: string;
+}
 
 const EMPTY_OVERRIDES: WhatIfOverride = {
   assumeAllIndependent: false,
@@ -42,6 +50,7 @@ export function App() {
   const [error, setError] = useState<ErrorPayload | null>(null);
   const [busy, setBusy] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const [liveRoutines, setLiveRoutines] = useState<LiveRoutineSummary[]>([]);
 
   const announce = (msg: string) => setAnnouncement(msg);
 
@@ -109,6 +118,15 @@ export function App() {
 
       if (h.isForge && h.initialReviewId && !h.initialReviewId.startsWith('sample:')) {
         await loadLiveReview(h.initialReviewId);
+      } else if (h.isForge && h.surface === 'contextMenu') {
+        // Confluence selection: price against the signed-in user's most recently updated live routine.
+        const list = await callCommand<{ routines: LiveRoutineSummary[] }>('listRoutines', { mode: 'LIVE' });
+        const live = list.ok ? [...list.data.routines].filter((r) => r.environment === 'LIVE').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : [];
+        if (!mounted) return;
+        setLiveRoutines(live);
+        const res = live[0] ? await callCommand<ReviewViewPayload>('openReview', { mode: 'LIVE', reviewId: live[0].reviewId }) : null;
+        if (mounted && res?.ok) setView(res.data);
+        else await loadSample('commercial', undefined, true);
       } else if (h.isForge && h.surface === 'issuePanel' && h.issueId) {
         const res = await callCommand<ReviewViewPayload>('openReview', {
           mode: 'LIVE',
@@ -399,6 +417,13 @@ export function App() {
           selectedText={host?.selectedText ?? 'every Friday'}
           onBackToGlobal={host?.isForge ? undefined : () => setSurface('globalPage')}
           onRefresh={handleRefresh}
+          liveRoutines={liveRoutines}
+          onSelectRoutine={async (id) => {
+            const res = await callCommand<ReviewViewPayload>('openReview', { mode: 'LIVE', reviewId: id });
+            if (res.ok) setView(res.data);
+            else setError(res.error);
+          }}
+          onViewUpdated={setView}
         />
         <div className="sr-only" aria-live="polite">{announcement}</div>
       </>
@@ -447,6 +472,10 @@ export function App() {
 
       <main className="main-wrap" id="main-content" tabIndex={-1}>
         <ErrorBanner error={error} onDismiss={() => setError(null)} onRetry={() => void handleRefresh()} />
+
+        {view?.environment === 'LIVE' && activeTab !== 'overview' && activeTab !== 'live' ? (
+          <LiveCapturePanel view={view} onCaptured={() => loadLiveReview(view.reviewId)} busy={busy} />
+        ) : null}
 
         {activeTab === 'overview' ? (
           <LandingView
