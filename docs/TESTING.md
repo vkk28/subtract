@@ -25,6 +25,12 @@ npm run test:site
 
 ---
 
+## 1a. Codegeist 2026 regression suites
+- `npm run test:regression` runs `tests/regression/`: `r01-r11.test.ts` (one named test group per fix R01–R11; R10 also runs on a SQLite-backed store), `r08-fresh-site.test.ts` (fresh-site totals 210/35/190/295/20/55) and `connected-flows.test.ts` (wording, shared work, retirement, change detection, retention).
+- `npm run test:e2e` runs `tests/e2e/review.spec.ts` against the sample UI: three destinations, HR transfer case, deep link reload, keyboard, logo sizes, two-context isolation, widths 320/420/640/1280, reduced motion, and axe WCAG 2 A/AA in light and dark.
+- CI (`.github/workflows/ci.yml`) runs `npm run verify`. Authenticated `forge lint` is separate: `npm run verify:full`.
+- Last local run: 136 vitest tests and 18 Playwright tests passed. No live-site run has been made on this branch.
+
 ## 2. Automated Test Matrix Coverage
 
 | Suite | File(s) | What is tested |

@@ -47,7 +47,7 @@ To test degraded modes locally, append query parameters:
 
 | Scope | Operations | Notes |
 |---|---|---|
-| `storage:app` | Forge SQL (`main`, MySQL) & async events | Single installation-scoped database, 10 ordered migrations |
+| `storage:app` | Forge SQL (`main`, MySQL) & async events | Single installation-scoped database, 17 ordered migrations (latest `017_create_setup_draft`) |
 | `read:jira-work` | `POST /rest/api/3/search/jql`, `POST /rest/api/3/changelog/bulkfetch`, `GET /rest/api/3/field`, `GET /rest/api/3/project/search`, `GET /rest/api/3/mypermissions`, `GET /rest/api/3/issue/{id}`, `GET /rest/api/3/issue/{id}/worklog`, `GET /rest/api/3/issue/createmeta/...`, `GET /rest/api/3/issue/{id}/transitions` | Always called `asUser()` for interactive reads |
 | `write:jira-work` | `POST /rest/api/3/issue`, `POST /rest/api/3/issueLink`, optional `POST /rest/api/3/issue/{id}/transitions` | Always previewed, authorized, correlation-marked, and read-back verified |
 | `read:page:confluence` | `GET /wiki/api/v2/pages/{id}`, `GET /wiki/api/v2/pages/{id}?version=N`, `GET /wiki/api/v2/pages/{id}/versions` | Optional; Confluence compatibility is `required: false` |
@@ -55,7 +55,7 @@ To test degraded modes locally, append query parameters:
 | `read:graph:page:confluence` | Teamwork Graph `confluencePageLinkedConfluencePages` | Requires org-admin install; max 25 items/page |
 | `read:graph:user:atlassian` | Teamwork Graph `confluencePageOwners` | Requires org-admin install; resolves page owner for cadence confirmation |
 
-> `read:jira-user` is intentionally omitted because no separate identity lookup endpoint is currently called.
+> `read:jira-user` is requested on this branch. Setup uses it to resolve and search people (`GET /rest/api/3/user/bulk`, `GET /rest/api/3/user/search`) so a review can name its owners. Adding a scope is a major-version change: a site already running an earlier version must approve the upgrade before the new build takes effect. This has not yet been exercised on a live site.
 
 ### Reduced-scope build (without Teamwork Graph scopes)
 

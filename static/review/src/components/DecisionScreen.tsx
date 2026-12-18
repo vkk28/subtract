@@ -118,8 +118,7 @@ export function DecisionScreen() {
         </div>
         {view.calendarPricing.proposedTotalMinutes !== null ? (
           <p className="muted section-gap">
-            Over the next {view.calendarPricing.count} occurrences the supported plan costs <strong className="num">{formatMinutes(view.calendarPricing.proposedTotalMinutes)}</strong> against <strong className="num">{formatMinutes(view.calendarPricing.baseTotalMinutes)}</strong> today
-            {view.scenario.kind === 'DRAFT' ? ' (unsaved scenario)' : ''}.
+            Over the next {view.calendarPricing.count} occurrences the {view.scenario.kind === 'DRAFT' ? 'unsaved scenario' : 'saved configuration'} costs <strong className="num">{formatMinutes(view.calendarPricing.proposedTotalMinutes)}</strong> against <strong className="num">{formatMinutes(view.calendarPricing.baseTotalMinutes)}</strong> today.
           </p>
         ) : null}
       </section>
@@ -237,7 +236,7 @@ export function DecisionScreen() {
         </div>
         {!view.canApprove ? (
           <p className="muted" data-testid="why-disabled">
-            Preview is unavailable until: {view.approvalBlockReasons.length ? view.approvalBlockReasons.join(' · ') : 'a supported plan exists'}.
+            Preview is unavailable until: {view.approvalBlockReasons.length ? view.approvalBlockReasons.map((r) => r.replace(/\.+$/, '')).join('. ') : 'a supported plan exists'}
             {!view.actorRoles.includes('COORDINATOR') ? ' Only a coordinator can start a preview.' : ''}
           </p>
         ) : null}

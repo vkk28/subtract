@@ -1,5 +1,50 @@
 # SUBTRACT — Build Status
 
+## Codegeist 2026 implementation (branch `codegeist-2026`, base f7d15a6)
+
+Source brief: `SUBTRACT_CODEGEIST_2026_IMPLEMENTATION.md`. Nothing here has been deployed, and nothing was published or sent to production.
+
+### Evidence from the last full `npm run verify` (local, credential-free)
+| Gate | Result |
+|---|---|
+| typecheck (root + `@subtract/review-ui`) | 0 errors |
+| lint | 0 errors, 0 warnings |
+| vitest | 21 files, 136 tests passed |
+| build + asset check | passed (3 relative refs) |
+| offline manifest check (`@forge/manifest` schema) | passed |
+| Playwright | 18 passed (sample flow, HR transfer case, deep link, keyboard, logo at 16/24/32/96 px, two-context isolation, no horizontal scroll at 320/420/640/1280 px, axe WCAG 2 A/AA on all three destinations in light and dark) |
+| authenticated `forge lint` | **NOT RUN** (needs credentials; `npm run verify:full`) |
+
+### Section checklist
+| Area | State | Where verified |
+|---|---|---|
+| R01–R11 fixes | Implemented, named regression tests | `tests/regression/r01-r11.test.ts`, `r08-fresh-site.test.ts` (R10 runs on the in-memory and SQLite-backed stores) |
+| Setup from four answers, multi-owner confirmation, fresh-site numbers (210/35/190/295/20/55) | Implemented | `tests/regression/r08-fresh-site.test.ts`, `tests/unit/engine-setup.test.ts` |
+| Three-destination UI (My work, Decisions, Trials & results), setup wizard, generic what-if | Implemented | Playwright; component code in `static/review/src/components/` |
+| Connected work: wording preview, shared tasks, retirement report, change detection, recurring-work discovery | Implemented | `tests/regression/connected-flows.test.ts`, `tests/unit/engine-connected.test.ts` |
+| Execution safety: claim-before-dispatch, preview ID, single publish path | Implemented | R09, R10 tests |
+| Independent validation, readiness checks, retention (archive, purge, tombstones) | Implemented | integration and regression tests |
+| Logo everywhere (`subtract-logo.svg`), Rovo actions renamed | Implemented | manifest check, Playwright |
+| CI | Added (`.github/workflows/ci.yml`, runs `npm run verify`) | **Not yet run on GitHub** |
+| Bundle | Entry chunk 261 kB (81 kB gzip); the sample runtime (299 kB) loads only for the sample | `npm run build` output |
+
+### Manifest change needing approval
+A new scope, `read:jira-user`, resolves and searches people for setup. Adding a scope is a major-version change, so an installed site must approve it when the app is upgraded.
+
+### Unverified or pending (do not read as passing)
+- Deploy of this branch to a Forge development environment, and every live Jira/Confluence/Rovo/Automation check against it.
+- The live results recorded below were observed on the earlier v2.21.0 build and have not been repeated on this code.
+- Authenticated `forge lint` on the new manifest.
+- Capture timing and payload size for a 151-issue capture (no measurement yet).
+- Supervised pilot and any field-measured effort savings. All savings figures in the README are modeled.
+- Real trial expiry, a `SKIP` output, Rovo Studio MCP.
+
+---
+
+## Historical record: v2.21.0 (live walkthrough, 2026-12-18)
+Everything below describes the earlier build. It is kept for reference and was not re-verified for this branch.
+
+
 > Maintained continuously during implementation per `SUBTRACT_IMPLEMENTATION_PLAN.md` §1.
 > Standalone `git` repository, completely isolated from all other Forge apps and projects.
 
