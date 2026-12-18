@@ -147,3 +147,18 @@ describe('Change detection (§14)', () => {
     expect(isWithinLocalWorkingHours('2026-12-04T18:00:00Z', 'America/Los_Angeles')).toBe(true);
   });
 });
+
+describe('Recurring-work discovery (§6)', () => {
+  it('clusters repeated creation with an explainable cadence and ignores sparse titles', async () => {
+    const { clusterRecurringWork, normalizeRecurringTitle } = await import('@subtract/engine');
+    expect(normalizeRecurringTitle('West campaign report - Nov 6 2026 (W45)')).toBe('west campaign report');
+    const mk = (n: number, d: string, t = 'West campaign report') => ({ id: `i${n}`, key: `P-${n}`, summary: `${t} ${d}`, createdAt: `${d}T09:00:00Z`, assigneeId: 'maya' });
+    const items = [mk(1, '2026-10-16'), mk(2, '2026-10-23'), mk(3, '2026-10-30'), mk(4, '2026-11-06'), { id: 'x', key: 'P-9', summary: 'One-off audit', createdAt: '2026-11-01T00:00:00Z' }];
+    const c = clusterRecurringWork(items);
+    expect(c).toHaveLength(1);
+    expect(c[0]!.cadence).toBe('WEEKLY');
+    expect(c[0]!.occurrences.map((o) => o.key)).toEqual(['P-1', 'P-2', 'P-3', 'P-4']);
+    expect(c[0]!.reason).toMatch(/every 7 days/);
+    expect(clusterRecurringWork(items.slice(0, 2))).toEqual([]);
+  });
+});

@@ -28,23 +28,48 @@ function liveSetup(overrides: Parameters<typeof freshSiteSetup>[0] = {}) {
   };
 }
 
-async function create(h: LiveHarness, setup = liveSetup()) {
+/** Creates through the normal setup path, then each group owner answers their own origin question. */
+async function create(h: LiveHarness, setup = liveSetup(), opts: { ownersConfirm?: boolean } = {}) {
   const res = await h.service.createRoutine(coord, { commandId: 'create-fresh', mode: 'LIVE', setup });
   if (!res.ok) throw new Error(`${res.error.code}: ${res.error.message}`);
-  return res.data;
+  if (opts.ownersConfirm === false) return res.data;
+  let last = res.data;
+  for (const g of setup.groups) {
+    // The coordinator's proposal was not enough: the group's own producer confirms.
+    const head = await h.store.getHead('inst-1', setup.id);
+    const r = await h.service.confirmOrigin(makeLiveCtx('inst-1', g.ownerId), { commandId: `ori-${g.id}`, expectedRevision: head!.revision, reviewId: setup.id, mode: 'LIVE', sourceRuleId: `rule-date-${g.id}`, origin: g.dateOrigin });
+    if (!r.ok) throw new Error(`${g.id}: ${r.error.message}`);
+    last = r.data;
+  }
+  return last;
 }
 
 describe('Fresh-site scenario through the live createRoutine({ setup }) path', () => {
   it('creates a multi-owner routine: 210 original, 35 ordinary, 295 over three ordinary dates and one close', async () => {
     const h = await createLiveHarness();
-    const view = await create(h);
-    expect(view.config.scopes.map((s) => s.ownerId)).toEqual(['user-amber', 'user-indigo', 'user-jade']);
-    expect(view.config.coordinatorId).toBe('user-coord');
-    expect(view.planResult.baselinePlan.recurringMinutes).toBe(210);
-    expect(view.planResult.chosenPlan?.recurringMinutes).toBe(35);
+    // Before the owners answer, nothing may be skipped: a proposal is not an answer.
+    const unconfirmed = await create(h, liveSetup(), { ownersConfirm: false });
+    expect(unconfirmed.config.sourceRules.filter((r) => r.field === 'duedate').every((r) => r.origin === 'UNKNOWN' && !r.confirmed)).toBe(true);
+    expect(unconfirmed.planResult.chosenPlan?.recurringMinutes).toBe(55);
+    const view = (await h.service.openReview(coord, { mode: 'LIVE', reviewId: 'fresh-live' }));
+    if (!view.ok) throw new Error('open');
+    const owners = await (async () => {
+      let last = view.data;
+      for (const g of liveSetup().groups) {
+        const head = await h.store.getHead('inst-1', 'fresh-live');
+        const r = await h.service.confirmOrigin(makeLiveCtx('inst-1', g.ownerId), { commandId: `ori-${g.id}`, expectedRevision: head!.revision, reviewId: 'fresh-live', mode: 'LIVE', sourceRuleId: `rule-date-${g.id}`, origin: g.dateOrigin });
+        if (!r.ok) throw new Error(r.error.message);
+        last = r.data;
+      }
+      return last;
+    })();
+    expect(owners.config.scopes.map((s) => s.ownerId)).toEqual(['user-amber', 'user-indigo', 'user-jade']);
+    expect(owners.config.coordinatorId).toBe('user-coord');
+    expect(owners.planResult.baselinePlan.recurringMinutes).toBe(210);
+    expect(owners.planResult.chosenPlan?.recurringMinutes).toBe(35);
     // Dec 4, 11, 18 are ordinary; Dec 25 is the last Friday of the month (close).
-    expect(view.savedCalendarPricing.periods.map((p) => p.proposedMinutes)).toEqual([35, 35, 35, 190]);
-    expect(view.savedCalendarPricing.proposedTotalMinutes).toBe(295);
+    expect(owners.savedCalendarPricing.periods.map((p) => p.proposedMinutes)).toEqual([35, 35, 35, 190]);
+    expect(owners.savedCalendarPricing.proposedTotalMinutes).toBe(295);
     // Each producer only sees their own group in the raw payload.
     const jade = await h.service.openReview(makeLiveCtx('inst-1', 'user-jade'), { mode: 'LIVE', reviewId: 'fresh-live' });
     if (!jade.ok) throw new Error(jade.error.message);
@@ -133,5 +158,21 @@ describe('R08 · Editable costs, specific downstream requirements, consequential
     expect(tie.explanation).toMatch(/same/i);
     head = await h.store.getHead('inst-1', 'fresh-live');
     expect(head!.revision).toBeGreaterThan(1);
+  });
+});
+
+describe('Fresh-site follow-through (live path)', () => {
+  it('Jade’s owner changing the answer to independent gives 20; a coordinator cannot answer for the owner', async () => {
+    const h = await createLiveHarness();
+    await create(h);
+    let head = await h.store.getHead('inst-1', 'fresh-live');
+    const imp = await h.service.confirmOrigin(coord, { commandId: 'imp', expectedRevision: head!.revision, reviewId: 'fresh-live', mode: 'LIVE', sourceRuleId: 'rule-date-jade', origin: 'INDEPENDENT' });
+    expect(imp.ok).toBe(false);
+    if (!imp.ok) expect(imp.error.code).toBe('ACCESS_REQUIRED');
+    head = await h.store.getHead('inst-1', 'fresh-live');
+    const jade = await h.service.confirmOrigin(makeLiveCtx('inst-1', 'user-jade'), { commandId: 'jade', expectedRevision: head!.revision, reviewId: 'fresh-live', mode: 'LIVE', sourceRuleId: 'rule-date-jade', origin: 'INDEPENDENT' });
+    if (!jade.ok) throw new Error(jade.error.message);
+    expect(jade.data.planResult.chosenPlan?.recurringMinutes).toBe(20);
+    expect(jade.data.savedCalendarPricing.proposedTotalMinutes).toBe(3 * 20 + 190);
   });
 });

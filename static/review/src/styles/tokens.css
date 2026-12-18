@@ -912,3 +912,193 @@ table.data-table tr.is-danger td {
 .bar-fill--muted {
   background: var(--sub-border-bold);
 }
+
+/* ───── Decision workspace ───── */
+.sample-strip--live {
+  background: var(--sub-brand);
+  color: #ffffff;
+}
+.sample-pill--live {
+  background: #baf3db;
+  color: #0b3d2c;
+}
+.count-pill {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--sub-brand);
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+.status-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--sub-text-subtle);
+}
+.status-line strong {
+  color: var(--sub-text);
+}
+.plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.plan-card {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--sub-border);
+  background: var(--sub-bg-raised);
+  color: var(--sub-text);
+  cursor: pointer;
+  font: inherit;
+}
+.plan-card:hover {
+  border-color: var(--sub-border-bold);
+}
+.plan-card[aria-checked='true'] {
+  border-color: var(--sub-brand-border);
+  box-shadow: inset 0 0 0 1px var(--sub-brand-border);
+  background: var(--sub-brand-bg);
+}
+.plan-card__kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sub-text-subtle);
+}
+.plan-card__minutes {
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.case-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.2fr) 2fr auto;
+  gap: 8px 12px;
+  align-items: start;
+  padding: 10px 0;
+  border-top: 1px solid var(--sub-border);
+}
+.case-row:first-child {
+  border-top: 0;
+}
+.case-row[aria-current='true'] {
+  background: var(--sub-brand-bg);
+  margin: 0 -8px;
+  padding-left: 8px;
+  padding-right: 8px;
+  border-radius: 6px;
+}
+.case-row--lost {
+  border-left: 3px solid var(--sub-danger-border);
+  padding-left: 10px;
+}
+.case-row--kept {
+  border-left: 3px solid var(--sub-success-border);
+  padding-left: 10px;
+}
+.path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 6px;
+}
+.path__node {
+  border: 1px solid var(--sub-border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  background: var(--sub-bg-raised);
+  min-width: 110px;
+}
+.path__node--deleted {
+  border-color: var(--sub-danger-border);
+  background: var(--sub-danger-bg);
+  text-decoration: line-through;
+}
+.path__node--kept {
+  border-color: var(--sub-success-border);
+}
+.path__arrow {
+  align-self: center;
+  color: var(--sub-text-subtlest);
+}
+.work-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--sub-border);
+}
+.work-item:first-child {
+  border-top: 0;
+}
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--sub-border);
+  margin-bottom: 16px;
+}
+.tabs__btn {
+  border: 0;
+  background: transparent;
+  padding: 8px 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--sub-text-subtle);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+.tabs__btn[aria-selected='true'] {
+  color: var(--sub-brand-text);
+  border-bottom-color: var(--sub-brand-border);
+  font-weight: 600;
+}
+.chart-svg text {
+  fill: var(--sub-text-subtle);
+  font-size: 11px;
+}
+details.disclosure > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 6px 0;
+}
+.diff-add {
+  color: var(--sub-danger-text);
+  font-weight: 600;
+}
+.diff-same {
+  color: var(--sub-text-subtle);
+}
+@media (max-width: 640px) {
+  .case-row {
+    grid-template-columns: 1fr;
+  }
+  .main-wrap {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .brand__sub {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

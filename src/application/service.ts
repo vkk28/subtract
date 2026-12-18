@@ -179,7 +179,20 @@ export function bindSetupSelf(setup: RoutineSetup, actorId: string): RoutineSetu
     evaluatorIds: setup.evaluatorIds.map(sub),
     backupId: subOpt(setup.backupId),
     people: setup.people.map((p) => ({ ...p, actorId: sub(p.actorId), backupFor: p.backupFor.map(sub) })),
-    groups: setup.groups.map((g) => ({ ...g, ownerId: sub(g.ownerId), backupOwnerId: subOpt(g.backupOwnerId), originConfirmedBy: subOpt(g.originConfirmedBy) })),
+    // A coordinator can propose an origin for someone else's group but cannot impersonate that owner:
+    // only the signed-in creator's own groups count as confirmed answers.
+    groups: setup.groups.map((g) => {
+      const owner = sub(g.ownerId);
+      const mine = owner === actorId;
+      return {
+        ...g,
+        ownerId: owner,
+        backupOwnerId: subOpt(g.backupOwnerId),
+        dateOrigin: mine ? g.dateOrigin : ('UNKNOWN' as const),
+        originConfirmedBy: mine && g.dateOrigin !== 'UNKNOWN' ? actorId : undefined,
+        dateSourceReference: !mine && g.dateOrigin !== 'UNKNOWN' ? `Proposed by the coordinator (${g.dateOrigin === 'INDEPENDENT' ? 'independent' : 'only during the task'}); awaiting the owner` : g.dateSourceReference,
+      };
+    }),
     outputs: setup.outputs.map((o) => ({ ...o, ownerId: sub(o.ownerId), recipientActorId: sub(o.recipientActorId) })),
     alternatives: {
       history: setup.alternatives.history ? { ...setup.alternatives.history, ownerId: sub(setup.alternatives.history.ownerId) } : null,
@@ -1403,6 +1416,12 @@ export class SubtractService {
   getBreakEven(ctx: TrustedContext, raw: unknown) {
     return Ext.getBreakEven(this.kit(), ctx, raw);
   }
+  suggestRoutines(ctx: TrustedContext, raw: unknown) {
+    return Ext.suggestRoutines(this.kit(), ctx, raw);
+  }
+  previewSource(ctx: TrustedContext, raw: unknown) {
+    return Ext.previewSource(this.kit(), ctx, raw);
+  }
   detectChanges(ctx: TrustedContext, raw: unknown) {
     return Ext.detectChangesCommand(this.kit(), ctx, raw);
   }
@@ -1903,6 +1922,20 @@ export class SubtractService {
       }
 
       const p = input.patch;
+      // Owner decisions cannot be edited through a general save: a coordinator may only propose new
+      // assumptions in a preview. Changing an origin or approving a route needs its accountable owner.
+      for (const [ruleId, origin] of Object.entries(p.sourceOrigins ?? {})) {
+        const rule = config.sourceRules.find((r) => r.id === ruleId);
+        if (input.mode === 'LIVE' && rule && rule.origin !== origin && rule.owner !== actorId) {
+          throw new AppError('ACCESS_REQUIRED', `Only ${config.participants.find((x) => x.actorId === rule.owner)?.displayName ?? 'the assigned owner'} can change where ${rule.field} is recorded for ${config.scopes.find((x) => x.id === rule.scope)?.label ?? rule.scope}.`, { retryable: false, nextAction: 'Ask the owner to answer. Your what-if stays a preview.' });
+        }
+      }
+      for (const [routeId, confirmed] of Object.entries(p.routeConfirmed ?? {})) {
+        const route = config.routes.find((r) => r.id === routeId);
+        if (input.mode === 'LIVE' && route && route.confirmed !== confirmed && route.owner && route.owner !== actorId) {
+          throw new AppError('ACCESS_REQUIRED', 'Only the route owner can approve or withdraw this alternative evidence.', { retryable: false });
+        }
+      }
       const nextConfig: RoutineConfig = {
         ...config,
         version: config.version + 1,
@@ -3716,8 +3749,15 @@ export class SubtractService {
       );
       const latestPrior = prior[prior.length - 1];
       let subjectIds = input.kind === 'ITEMS' ? [...new Set(input.subjectIds)].sort() : [];
-      if (confirmation === 'ITEM_DRAFT' && latestPrior?.confirmation === 'ITEM_DRAFT' && latestPrior.kind === 'ITEMS') {
-        subjectIds = [...new Set([...latestPrior.subjectIds, ...subjectIds])].sort();
+      let reviewedIds = [...reviewed].filter((id) => scopedIds.includes(id));
+      if (confirmation === 'ITEM_DRAFT' && latestPrior?.confirmation === 'ITEM_DRAFT') {
+        // Drafts accumulate: a click on one case updates only that case and never erases another.
+        const touched = new Set([...reviewed, ...subjectIds]);
+        const kept = latestPrior.subjectIds.filter((id) => !touched.has(id));
+        subjectIds = [...new Set([...kept, ...subjectIds])].sort();
+        reviewedIds = [...new Set([...latestPrior.reviewedSubjectIds, ...reviewedIds, ...subjectIds])].filter((id) => scopedIds.includes(id));
+      } else if (confirmation === 'ITEM_DRAFT') {
+        reviewedIds = [...new Set([...reviewedIds, ...subjectIds])];
       }
       const response: TargetedResponse = {
         id: `resp-${input.periodKey}-${input.scope}-${makeOpaqueId('r').slice(2, 10)}`,
@@ -3726,7 +3766,7 @@ export class SubtractService {
         obligationId: input.obligationId,
         expectedRespondent: scopeDef.ownerId ?? actorId,
         submittedBy: actorId,
-        kind: confirmation === 'ITEM_DRAFT' && subjectIds.length > 0 ? 'ITEMS' : input.kind,
+        kind: confirmation === 'ITEM_DRAFT' && subjectIds.length > 0 && input.kind !== 'CANNOT_VERIFY' ? 'ITEMS' : input.kind,
         subjectIds,
         coveredFrom: knownPeriod.previousCutoff,
         coveredThrough,
@@ -3735,7 +3775,7 @@ export class SubtractService {
         evidencePointer: input.evidencePointer,
         isFixtureDefault: false,
         confirmation,
-        reviewedSubjectIds: [...reviewed].filter((id) => scopedIds.includes(id)).sort(),
+        reviewedSubjectIds: reviewedIds.sort(),
         supersedesId: latestPrior?.id,
       };
       await store.saveResponse(tenantKey, config.id, response);

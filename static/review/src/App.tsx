@@ -1,638 +1,469 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { ActionPreviewItem, ErrorPayload, Role, SourceOrigin, WhatIfOverride } from '@subtract/contracts';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CommandResponse, ErrorPayload, ResolverCommand } from '@subtract/contracts';
 import type { ReviewViewPayload } from '../../../src/application/service.js';
-import { callCommand, detectHostContext, makeCmdId, type HostContext, type SurfaceKind } from './bridge.js';
-import { AutomationConfigSurface } from './components/AutomationConfigSurface.js';
-import { ContextMenuSurface } from './components/ContextMenuSurface.js';
-import { CostView } from './components/CostView.js';
+import type { WorkItem } from '../../../src/application/extensions.js';
+import {
+  callCommand,
+  detectHostContext,
+  makeCmdId,
+  readDeepLink,
+  writeDeepLink,
+  type Destination,
+  type HostContext,
+  type SurfaceKind,
+} from './bridge.js';
+import { ActionsContext, type ActionsApi, type RunResult } from './components/actions.js';
 import { CycleBanner } from './components/CycleBanner.js';
-import { DefineView } from './components/DefineView.js';
 import { ErrorBanner } from './components/ErrorBanner.js';
-import { Header, type TabKey } from './components/Header.js';
-import { ImpactView } from './components/ImpactView.js';
-import { IssuePanelSurface } from './components/IssuePanelSurface.js';
-import { LandingView } from './components/LandingView.js';
-import { LiveCapturePanel } from './components/LiveCapturePanel.js';
-import { LiveSetupView } from './components/LiveSetupView.js';
-import { RehearseView } from './components/RehearseView.js';
-import { RepairView } from './components/RepairView.js';
-import { TrialView } from './components/TrialView.js';
-import { formatMinutes } from './utils/format.js';
+import { Header } from './components/Header.js';
+import { MyWorkView } from './components/MyWorkView.js';
 
-interface LiveRoutineSummary {
+const DecisionsView = lazy(() => import('./components/DecisionsView.js').then((m) => ({ default: m.DecisionsView })));
+const TrialsResultsView = lazy(() => import('./components/TrialsResultsView.js').then((m) => ({ default: m.TrialsResultsView })));
+const SetupWizard = lazy(() => import('./components/SetupWizard.js').then((m) => ({ default: m.SetupWizard })));
+const IssuePanelSurface = lazy(() => import('./components/IssuePanelSurface.js').then((m) => ({ default: m.IssuePanelSurface })));
+const ContextMenuSurface = lazy(() => import('./components/ContextMenuSurface.js').then((m) => ({ default: m.ContextMenuSurface })));
+const AutomationConfigSurface = lazy(() => import('./components/AutomationConfigSurface.js').then((m) => ({ default: m.AutomationConfigSurface })));
+
+interface RoutineSummary {
   reviewId: string;
   title: string;
   updatedAt: string;
   environment: string;
 }
+interface Candidate {
+  reviewId: string;
+  title: string;
+  matchReason: string;
+}
+type Mode = 'SAMPLE' | 'LIVE';
 
-const EMPTY_OVERRIDES: WhatIfOverride = {
-  assumeAllIndependent: false,
-  sourceOrigins: {},
-  stepMinutes: {},
-  stepAvailable: {},
-  requirementActive: {},
-  requirementCadence: {},
-  forcedChoices: {},
-  routeConfirmed: {},
-  missingReplyKeys: [],
-  requestChanges: [],
-};
+function isViewPayload(x: unknown): x is ReviewViewPayload {
+  return Boolean(x && typeof x === 'object' && 'reviewId' in x && 'config' in x && 'revision' in x);
+}
 
 export function App() {
   const [host, setHost] = useState<HostContext | null>(null);
   const [surface, setSurface] = useState<SurfaceKind>('globalPage');
+  const [mode, setMode] = useState<Mode>('SAMPLE');
   const [view, setView] = useState<ReviewViewPayload | null>(null);
-  const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  const [destination, setDestination] = useState<Destination>('work');
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  const [overrides, setOverrides] = useState<WhatIfOverride>(EMPTY_OVERRIDES);
-  const [sampleActorId, setSampleActorId] = useState<string | undefined>(undefined);
-  const [scenarioKey, setScenarioKey] = useState<'commercial' | 'hr'>('commercial');
   const [error, setError] = useState<ErrorPayload | null>(null);
   const [busy, setBusy] = useState(false);
+  const [booting, setBooting] = useState(true);
   const [announcement, setAnnouncement] = useState('');
-  const [liveRoutines, setLiveRoutines] = useState<LiveRoutineSummary[]>([]);
+  const [routines, setRoutines] = useState<RoutineSummary[]>([]);
+  const [work, setWork] = useState<{ items: WorkItem[] | null; loading: boolean; error: string | null }>({ items: null, loading: false, error: null });
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [wizard, setWizard] = useState(false);
+  const [scenarioKey, setScenarioKey] = useState<'commercial' | 'hr'>('commercial');
+  const [sampleActorId, setSampleActorId] = useState<string | undefined>();
+  const [scope, setScope] = useState<string | undefined>();
 
-  const announce = (msg: string) => setAnnouncement(msg);
+  // Stale-response guard: only the newest request of a kind may change what is on screen.
+  const epoch = useRef(0);
+  const viewRef = useRef<ReviewViewPayload | null>(null);
+  viewRef.current = view;
+  const modeRef = useRef<Mode>(mode);
+  modeRef.current = mode;
+  const actorRef = useRef<string | undefined>(sampleActorId);
+  actorRef.current = sampleActorId;
+
+  const isSample = mode === 'SAMPLE';
+  const forceLocal = (m: Mode) => m === 'SAMPLE';
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  const loadSample = useCallback(
-    async (scenario: 'commercial' | 'hr', actor?: string, forceLocal = false) => {
+  const announce = useCallback((m: string) => setAnnouncement(m), []);
+
+  const call = useCallback(
+    <T,>(cmd: ResolverCommand, payload: Record<string, unknown>, m: Mode): Promise<CommandResponse<T>> =>
+      callCommand<T>(cmd, payload, { forceLocalSample: forceLocal(m) }),
+    [],
+  );
+
+  const openView = useCallback(
+    async (reviewId: string, m: Mode, actor?: string): Promise<boolean> => {
+      const mine = ++epoch.current;
       setBusy(true);
       setError(null);
-      const res = await callCommand<ReviewViewPayload>(
-        'openReview',
-        {
-          mode: 'SAMPLE',
-          scenarioKey: scenario,
-          sampleActorId: actor,
-        },
-        { forceLocalSample: forceLocal },
-      );
+      const res = await call<ReviewViewPayload>('openReview', { mode: m, reviewId, sampleActorId: m === 'SAMPLE' ? actor : undefined }, m);
+      if (mine !== epoch.current) return false;
+      setBusy(false);
+      if (res.ok) {
+        setView(res.data);
+        if (m === 'SAMPLE') {
+          setSampleActorId(res.data.actorId);
+          setScenarioKey(res.data.config.domain === 'HR' ? 'hr' : 'commercial');
+        }
+        return true;
+      }
+      setError(res.error);
+      return false;
+    },
+    [call],
+  );
+
+  const loadSample = useCallback(
+    async (scenario: 'commercial' | 'hr', actor?: string) => {
+      const mine = ++epoch.current;
+      setMode('SAMPLE');
+      setBusy(true);
+      setError(null);
+      const res = await call<ReviewViewPayload>('openReview', { mode: 'SAMPLE', scenarioKey: scenario, sampleActorId: actor }, 'SAMPLE');
+      if (mine !== epoch.current) return;
+      setBusy(false);
       if (res.ok) {
         setView(res.data);
         setScenarioKey(scenario);
         setSampleActorId(res.data.actorId);
-        setOverrides(EMPTY_OVERRIDES);
-      } else {
-        setError(res.error);
-      }
-      setBusy(false);
+      } else setError(res.error);
     },
-    [],
+    [call],
   );
 
-  const loadLiveReview = useCallback(async (reviewId: string) => {
-    setBusy(true);
-    setError(null);
-    const res = await callCommand<ReviewViewPayload>('openReview', {
-      mode: 'LIVE',
-      reviewId,
-    });
-    if (res.ok) {
-      setView(res.data);
-      setOverrides(EMPTY_OVERRIDES);
-      setActiveTab('cost');
-    } else {
+  const loadRoutines = useCallback(
+    async (m: Mode) => {
+      const res = await call<{ routines: RoutineSummary[] }>('listRoutines', { mode: m }, m);
+      if (res.ok) {
+        setRoutines(res.data.routines.filter((r) => r.environment === m));
+        return res.data.routines.filter((r) => r.environment === m);
+      }
       setError(res.error);
-    }
-    setBusy(false);
-  }, []);
+      return [];
+    },
+    [call],
+  );
 
+  const loadWork = useCallback(
+    async (m: Mode, actor?: string) => {
+      setWork((w) => ({ ...w, loading: true, error: null }));
+      const res = await call<{ items: WorkItem[] }>('getMyWork', { mode: m, sampleActorId: m === 'SAMPLE' ? actor : undefined }, m);
+      if (modeRef.current !== m) return;
+      if (res.ok) setWork({ items: res.data.items, loading: false, error: null });
+      else setWork({ items: null, loading: false, error: res.error.message });
+    },
+    [call],
+  );
+
+  /* ─────────── Boot ─────────── */
   useEffect(() => {
     let mounted = true;
-    const init = async () => {
+    void (async () => {
       const h = await detectHostContext();
       if (!mounted) return;
       setHost(h);
       setSurface(h.surface);
       if (h.theme) setTheme(h.theme);
+      const link = await readDeepLink();
+      if (!mounted) return;
+      if (link.view) setDestination(link.view);
+      setScope(link.scope);
 
-      const params = new URLSearchParams(window.location.search);
-      const tabParam = params.get('tab') as TabKey | null;
-      if (tabParam && ['overview', 'define', 'cost', 'rehearse', 'repair', 'trial', 'impact', 'live'].includes(tabParam)) {
-        setActiveTab(tabParam);
+      if (!h.isForge) {
+        setMode('SAMPLE');
+        const sampleReview = link.reviewId?.startsWith('sample:') ? link.reviewId : undefined;
+        await loadSample(sampleReview?.includes('hr') ? 'hr' : 'commercial');
+        if (mounted) setBooting(false);
+        return;
       }
 
-      if (h.isForge && h.initialReviewId && !h.initialReviewId.startsWith('sample:')) {
-        await loadLiveReview(h.initialReviewId);
-      } else if (h.isForge && h.surface === 'contextMenu') {
-        // Confluence selection: price against the signed-in user's most recently updated live routine.
-        const list = await callCommand<{ routines: LiveRoutineSummary[] }>('listRoutines', { mode: 'LIVE' });
-        const live = list.ok ? [...list.data.routines].filter((r) => r.environment === 'LIVE').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : [];
+      // Inside Jira or Confluence: live data only. A failure shows a recovery state, never sample data.
+      setMode('LIVE');
+      if (h.surface === 'issuePanel' && h.issueId) {
+        const res = await callCommand<{ candidates: Candidate[] }>('resolveContext', { mode: 'LIVE', anchor: { kind: 'JIRA_ISSUE', id: h.issueId } });
         if (!mounted) return;
-        setLiveRoutines(live);
-        const res = live[0] ? await callCommand<ReviewViewPayload>('openReview', { mode: 'LIVE', reviewId: live[0].reviewId }) : null;
-        if (mounted && res?.ok) setView(res.data);
-        else await loadSample('commercial', undefined, true);
-      } else if (h.isForge && h.surface === 'issuePanel' && h.issueId) {
-        const res = await callCommand<ReviewViewPayload>('openReview', {
-          mode: 'LIVE',
-          anchor: { kind: 'JIRA_ISSUE', id: h.issueId },
-          surface: 'issuePanel',
-        });
-        if (mounted && res.ok) setView(res.data);
-        else await loadSample('commercial', undefined, true);
-      } else {
-        await loadSample('commercial', undefined, true);
+        if (res.ok) {
+          setCandidates(res.data.candidates);
+          if (res.data.candidates.length === 1) await openView(res.data.candidates[0]!.reviewId, 'LIVE');
+        } else setError(res.error);
+      } else if (h.surface === 'contextMenu') {
+        const list = await loadRoutines('LIVE');
+        if (!mounted) return;
+        const first = link.reviewId ?? [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.reviewId;
+        if (first) await openView(first, 'LIVE');
+      } else if (h.surface === 'globalPage') {
+        const list = await loadRoutines('LIVE');
+        if (!mounted) return;
+        const target = link.reviewId ?? (list.length === 1 ? list[0]!.reviewId : undefined);
+        if (target) await openView(target, 'LIVE');
+        await loadWork('LIVE');
       }
-    };
-    void init();
+      if (mounted) setBooting(false);
+    })();
     return () => {
       mounted = false;
     };
-  }, [loadLiveReview, loadSample]);
+  }, [loadSample, loadRoutines, loadWork, openView]);
 
-  const forceLocal = !host?.isForge || view?.environment === 'SAMPLE';
+  // Work list follows the signed-in (or sample) actor.
+  useEffect(() => {
+    if (booting || surface !== 'globalPage') return;
+    void loadWork(mode, sampleActorId);
+    if (mode === 'SAMPLE') void loadRoutines('SAMPLE');
+  }, [booting, surface, mode, sampleActorId, view?.revision, loadWork, loadRoutines]);
 
-  const runRehearse = async (nextOverrides: WhatIfOverride) => {
-    if (!view) return;
-    setOverrides(nextOverrides);
-    setBusy(true);
-    setError(null);
-    const res = await callCommand<ReviewViewPayload>(
-      'rehearse',
-      {
-        reviewId: view.reviewId,
-        mode: view.environment,
-        overrides: nextOverrides,
-        sampleActorId: view.environment === 'SAMPLE' ? sampleActorId : undefined,
-      },
-      { forceLocalSample: forceLocal },
-    );
-    if (res.ok) {
-      setView(res.data);
-      announce(
-        `Model updated: optimal plan is ${formatMinutes(res.data.planResult.chosenPlan?.recurringMinutes ?? null)}.`,
+  // Keep the URL in step with the screen.
+  useEffect(() => {
+    if (booting || surface !== 'globalPage') return;
+    void writeDeepLink({ reviewId: view?.reviewId, view: destination, scope, cycle: view?.trial?.cycleKey });
+  }, [booting, surface, view?.reviewId, view?.trial?.cycleKey, destination, scope]);
+
+  /* ─────────── Actions shared with every screen ─────────── */
+  const run = useCallback<ActionsApi['run']>(
+    async (cmd, extra, okMessage): Promise<RunResult> => {
+      const cur = viewRef.current;
+      if (!cur) return { ok: false, error: { code: 'NOT_FOUND', message: 'No review is open.', retryable: false, correlationId: 'ui' } };
+      const m = modeRef.current;
+      const mine = ++epoch.current;
+      setBusy(true);
+      setError(null);
+      const res = await call<unknown>(
+        cmd,
+        {
+          commandId: makeCmdId(cmd),
+          expectedRevision: cur.revision,
+          reviewId: cur.reviewId,
+          mode: m,
+          sampleActorId: m === 'SAMPLE' ? actorRef.current : undefined,
+          ...extra,
+        },
+        m,
       );
-    } else {
+      if (mine !== epoch.current) return { ok: false, error: { code: 'INTERNAL_ERROR', message: 'Superseded by a newer action.', retryable: true, correlationId: 'ui' }, stale: true };
+      setBusy(false);
+      if (res.ok) {
+        const d = res.data as unknown;
+        const next = isViewPayload(d) ? d : d && typeof d === 'object' && isViewPayload((d as { view?: unknown }).view) ? ((d as { view: ReviewViewPayload }).view) : null;
+        if (next) setView(next);
+        else {
+          const re = await call<ReviewViewPayload>('openReview', { mode: m, reviewId: cur.reviewId, sampleActorId: m === 'SAMPLE' ? actorRef.current : undefined }, m);
+          if (re.ok) setView(re.data);
+        }
+        announce(okMessage);
+        return { ok: true };
+      }
+      if (res.error.code === 'STALE_REVISION') {
+        const re = await call<ReviewViewPayload>('openReview', { mode: m, reviewId: cur.reviewId, sampleActorId: m === 'SAMPLE' ? actorRef.current : undefined }, m);
+        if (re.ok) setView(re.data);
+        setError(res.error);
+        return { ok: false, error: res.error, stale: true };
+      }
       setError(res.error);
-    }
-    setBusy(false);
-  };
+      return { ok: false, error: res.error };
+    },
+    [announce, call],
+  );
 
-  const handleSaveVersion = async (patch: Record<string, unknown>, reason: string) => {
-    if (!view) return;
-    setBusy(true);
-    setError(null);
-    const res = await callCommand<ReviewViewPayload>(
-      'saveVersion',
-      {
-        commandId: makeCmdId('save'),
-        expectedRevision: view.revision,
-        reviewId: view.reviewId,
-        mode: view.environment,
-        patch,
-        reason,
-        sampleActorId: view.environment === 'SAMPLE' ? sampleActorId : undefined,
-      },
-      { forceLocalSample: forceLocal },
-    );
-    if (res.ok) {
-      setView(res.data);
-      setOverrides(EMPTY_OVERRIDES);
-      announce(`Saved version ${res.data.config.version}.`);
-    } else {
-      setError(res.error);
-    }
-    setBusy(false);
-  };
+  const read = useCallback<ActionsApi['read']>(
+    async <T,>(cmd: ResolverCommand, extra: Record<string, unknown> = {}, opts?: { withReview?: boolean }) => {
+      const cur = viewRef.current;
+      const m = modeRef.current;
+      const base: Record<string, unknown> = { mode: m, sampleActorId: m === 'SAMPLE' ? actorRef.current : undefined };
+      if (opts?.withReview !== false && cur) {
+        base.reviewId = cur.reviewId;
+        base.expectedRevision = cur.revision;
+      }
+      return call<T>(cmd, { ...base, ...extra }, m);
+    },
+    [call],
+  );
 
-  const handleConfirmOrigin = async (sourceRuleId: string, origin: SourceOrigin) => {
-    if (!view) return;
-    setBusy(true);
-    setError(null);
-    const res = await callCommand<ReviewViewPayload>(
-      'confirmOrigin',
-      {
-        commandId: makeCmdId('orig'),
-        expectedRevision: view.revision,
-        reviewId: view.reviewId,
-        mode: view.environment,
-        sourceRuleId,
-        origin,
-        sampleActorId: view.environment === 'SAMPLE' ? sampleActorId : undefined,
-      },
-      { forceLocalSample: forceLocal },
-    );
-    if (res.ok) {
-      setView(res.data);
-      setOverrides(EMPTY_OVERRIDES);
-      announce(
-        `Origin updated to ${origin}. Optimal plan is now ${formatMinutes(res.data.planResult.chosenPlan?.recurringMinutes ?? null)}.`,
-      );
-    } else {
-      setError(res.error);
-    }
-    setBusy(false);
-  };
+  const reload = useCallback(async () => {
+    const cur = viewRef.current;
+    if (cur) await openView(cur.reviewId, modeRef.current, actorRef.current);
+    else if (modeRef.current === 'SAMPLE') await loadSample(scenarioKey, actorRef.current);
+    await loadWork(modeRef.current, actorRef.current);
+  }, [loadSample, loadWork, openView, scenarioKey]);
 
-  const handleConfirmUse = async (input: { discoveryLinkId?: string; routeId?: string; requirementId?: string; decision: string }) => {
-    if (!view) return;
-    setBusy(true);
-    setError(null);
-    const res = await callCommand<ReviewViewPayload>(
-      'confirmUse',
-      {
-        commandId: makeCmdId('use'),
-        expectedRevision: view.revision,
-        reviewId: view.reviewId,
-        mode: view.environment,
-        ...input,
-        sampleActorId: view.environment === 'SAMPLE' ? sampleActorId : undefined,
-      },
-      { forceLocalSample: forceLocal },
-    );
-    if (res.ok) {
-      setView(res.data);
-      announce('Requirement confirmation saved.');
-    } else {
-      setError(res.error);
-    }
-    setBusy(false);
-  };
+  const go = useCallback<ActionsApi['go']>((d, link) => {
+    setDestination(d);
+    setScope(link?.scope);
+    if (link?.reviewId && link.reviewId !== viewRef.current?.reviewId) void openView(link.reviewId, modeRef.current, actorRef.current);
+    window.scrollTo?.({ top: 0 });
+  }, [openView]);
 
-  const handleResetSample = async () => {
+  const api = useMemo<ActionsApi>(() => ({ view, busy, run, read, announce, go, reload, isSample }), [view, busy, run, read, announce, go, reload, isSample]);
+
+  /* ─────────── Sample controls ─────────── */
+  const resetSample = async () => {
+    const mine = ++epoch.current;
     setBusy(true);
-    setError(null);
     const res = await callCommand<ReviewViewPayload>('resetSample', { scenarioKey }, { forceLocalSample: true });
+    if (mine !== epoch.current) return;
+    setBusy(false);
     if (res.ok) {
       setView(res.data);
       setSampleActorId(res.data.actorId);
-      setOverrides(EMPTY_OVERRIDES);
       announce('Sample workspace reset to its initial state.');
-    } else {
-      setError(res.error);
-    }
-    setBusy(false);
+    } else setError(res.error);
   };
-
-  const handleSwitchActor = async (actorId: string) => {
-    if (!view || view.environment !== 'SAMPLE') return;
+  const advanceClock = async (advanceMinutes: number) => {
+    const cur = viewRef.current;
+    if (!cur || modeRef.current !== 'SAMPLE') return;
+    setBusy(true);
+    const res = await callCommand<ReviewViewPayload>('advanceSampleClock', { reviewId: cur.reviewId, mode: 'SAMPLE', advanceMinutes, sampleActorId: actorRef.current }, { forceLocalSample: true });
+    setBusy(false);
+    if (res.ok) {
+      setView(res.data);
+      announce(`Sample clock moved to ${res.data.now}.`);
+    } else setError(res.error);
+  };
+  const switchActor = async (actorId: string) => {
+    const cur = viewRef.current;
+    if (!cur || modeRef.current !== 'SAMPLE') return;
     setSampleActorId(actorId);
-    setBusy(true);
-    const res = await callCommand<ReviewViewPayload>(
-      'openReview',
-      { mode: 'SAMPLE', reviewId: view.reviewId, sampleActorId: actorId },
-      { forceLocalSample: true },
-    );
-    if (res.ok) {
-      setView(res.data);
-      announce(`Switched sample identity to ${res.data.actorDisplayName}.`);
-    } else {
-      setError(res.error);
-    }
-    setBusy(false);
+    await openView(cur.reviewId, 'SAMPLE', actorId);
+    announce('Switched the sample identity.');
+  };
+  const openSampleFromLive = async () => {
+    setView(null);
+    setCandidates([]);
+    await loadSample('commercial');
+    setDestination('decisions');
   };
 
-  const handleAdvanceClock = async (advanceMinutes: number) => {
-    if (!view || view.environment !== 'SAMPLE') return;
-    setBusy(true);
-    const res = await callCommand<ReviewViewPayload>(
-      'advanceSampleClock',
-      { reviewId: view.reviewId, mode: 'SAMPLE', advanceMinutes, sampleActorId },
-      { forceLocalSample: true },
-    );
-    if (res.ok) {
-      setView(res.data);
-      announce(`Virtual clock updated to ${res.data.now}.`);
-    } else {
-      setError(res.error);
-    }
-    setBusy(false);
-  };
+  const workCount = work.items?.length ?? 0;
+  const hostIssueKey = host?.issueKey;
 
-  const handleTrialMutation = async (cmd: Parameters<typeof callCommand>[0], extra: Record<string, unknown>, msg: string) => {
-    if (!view) return;
-    setBusy(true);
-    setError(null);
-    const res = await callCommand<ReviewViewPayload>(
-      cmd,
-      {
-        commandId: makeCmdId(cmd),
-        expectedRevision: view.revision,
-        reviewId: view.reviewId,
-        mode: view.environment,
-        sampleActorId: view.environment === 'SAMPLE' ? sampleActorId : undefined,
-        ...extra,
-      },
-      { forceLocalSample: forceLocal },
-    );
-    if (res.ok) {
-      setView(res.data);
-      announce(msg);
-    } else {
-      setError(res.error);
-    }
-    setBusy(false);
-  };
-
-  const handlePreviewStage = async (): Promise<ActionPreviewItem[] | null> => {
-    if (!view?.trial) return null;
-    setBusy(true);
-    setError(null);
-    const res = await callCommand<{ preview: ActionPreviewItem[] }>(
-      'stageTrial',
-      {
-        commandId: makeCmdId('prevstage'),
-        expectedRevision: view.revision,
-        reviewId: view.reviewId,
-        mode: view.environment,
-        planHash: view.trial.planHash,
-        previewOnly: true,
-        sampleActorId: view.environment === 'SAMPLE' ? sampleActorId : undefined,
-      },
-      { forceLocalSample: forceLocal },
-    );
-    setBusy(false);
-    if (res.ok) return res.data.preview;
-    setError(res.error);
-    return null;
-  };
-
-  const handlePreviewFollowUps = async (obligationId: string, subjectIds: string[]): Promise<ActionPreviewItem[] | null> => {
-    if (!view?.trial) return null;
-    setBusy(true);
-    setError(null);
-    const res = await callCommand<{ previews: ActionPreviewItem[] }>(
-      'previewActions',
-      {
-        reviewId: view.reviewId,
-        mode: view.environment,
-        cycleKey: view.trial.cycleKey,
-        obligationId,
-        subjectIds,
-        sampleActorId: view.environment === 'SAMPLE' ? sampleActorId : undefined,
-      },
-      { forceLocalSample: forceLocal },
-    );
-    setBusy(false);
-    if (res.ok) return res.data.previews;
-    setError(res.error);
-    return null;
-  };
-
-  const handleRefresh = async () => {
-    if (!view) {
-      await loadSample(scenarioKey, sampleActorId, true);
-      return;
-    }
-    if (view.environment === 'LIVE') await loadLiveReview(view.reviewId);
-    else await loadSample(scenarioKey, sampleActorId, true);
-  };
-
-  if (!view && surface !== 'globalPage') {
+  /* ─────────── Single-purpose surfaces ─────────── */
+  if (booting) {
     return (
       <main className="main-wrap main-wrap--narrow" id="main-content">
-        <div className="card">Loading SUBTRACT…</div>
+        <div className="card" role="status">Loading SUBTRACT…</div>
       </main>
     );
   }
 
-  if (view && surface === 'issuePanel') {
-    return (
-      <>
-        <IssuePanelSurface
-          view={view}
-          issueKey={host?.issueKey ?? view.config.subjects[0]?.key ?? ''}
-          onConfirmOrigin={handleConfirmOrigin}
-          onSubmitCheck={(inp) => handleTrialMutation('submitCheck', inp, 'Scoped check submitted.')}
-          onSwitchActor={handleSwitchActor}
-          onBackToGlobal={host?.isForge ? undefined : () => setSurface('globalPage')}
-          busy={busy}
-        />
-        <div className="sr-only" aria-live="polite">{announcement}</div>
-      </>
-    );
-  }
-
-  if (view && surface === 'contextMenu') {
-    return (
-      <>
-        <ContextMenuSurface
-          view={view}
-          pageId={host?.confluencePageId ?? 'brief-100'}
-          selectedText={host?.selectedText ?? 'every Friday'}
-          onBackToGlobal={host?.isForge ? undefined : () => setSurface('globalPage')}
-          onRefresh={handleRefresh}
-          liveRoutines={liveRoutines}
-          onSelectRoutine={async (id) => {
-            const res = await callCommand<ReviewViewPayload>('openReview', { mode: 'LIVE', reviewId: id });
-            if (res.ok) setView(res.data);
-            else setError(res.error);
-          }}
-          onViewUpdated={setView}
-        />
-        <div className="sr-only" aria-live="polite">{announcement}</div>
-      </>
-    );
-  }
-
-  if (surface === 'automationConfig' && (view || host?.isForge)) {
-    return (
-      <AutomationConfigSurface
-        view={host?.isForge ? null : view}
-        isForge={Boolean(host?.isForge)}
-        savedInputs={host?.automationInputs}
-        onBackToGlobal={host?.isForge ? undefined : () => setSurface('globalPage')}
-      />
-    );
-  }
-
-  return (
-    <>
-      <a href="#main-content" className="skip-link">Skip to main content</a>
-      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {announcement}
+  const liveFailure = host?.isForge && !isSample && !view && error && surface !== 'automationConfig';
+  const recovery = liveFailure ? (
+    <main className="main-wrap main-wrap--narrow" id="main-content" data-testid="live-failure">
+      <div className="card stack">
+        <div className="row"><img src="./subtract-logo.svg" alt="" width={24} height={24} aria-hidden="true" /><strong>SUBTRACT</strong></div>
+        <ErrorBanner error={error} onDismiss={() => setError(null)} />
+        <p className="muted">Nothing was changed. No sample data is shown in place of your live reviews.</p>
+        <div className="row">
+          <button type="button" className="btn btn--primary" onClick={() => { setError(null); setBooting(true); window.location.reload(); }}>Try again</button>
+          <button type="button" className="btn" onClick={() => void openSampleFromLive()}>Open the sample instead</button>
+        </div>
       </div>
+    </main>
+  ) : null;
+  if (recovery) return recovery;
 
+  const fallback = <p className="muted" role="status">Loading…</p>;
+  const announcer = <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>;
+
+  if (surface === 'automationConfig') {
+    return (
+      <Suspense fallback={fallback}>
+        <AutomationConfigSurface view={host?.isForge ? null : view} isForge={Boolean(host?.isForge)} savedInputs={host?.automationInputs} onBackToGlobal={host?.isForge ? undefined : () => setSurface('globalPage')} />
+      </Suspense>
+    );
+  }
+
+  if (surface === 'issuePanel') {
+    return (
+      <ActionsContext.Provider value={api}>
+        <Suspense fallback={fallback}>
+          <IssuePanelSurface
+            issueKey={hostIssueKey ?? view?.config.subjects[0]?.key ?? ''}
+            candidates={candidates}
+            onPick={(id) => void openView(id, modeRef.current, actorRef.current)}
+            onSwitchActor={(a) => void switchActor(a)}
+            onBackToGlobal={host?.isForge ? undefined : () => setSurface('globalPage')}
+          />
+        </Suspense>
+        <ErrorBanner error={error} onDismiss={() => setError(null)} />
+        {announcer}
+      </ActionsContext.Provider>
+    );
+  }
+
+  if (surface === 'contextMenu') {
+    return (
+      <ActionsContext.Provider value={api}>
+        <Suspense fallback={fallback}>
+          <ContextMenuSurface
+            pageId={host?.confluencePageId ?? 'brief-100'}
+            selectedText={host?.selectedText ?? 'every Friday'}
+            routines={routines}
+            onPickRoutine={(id) => void openView(id, modeRef.current, actorRef.current)}
+            onBackToGlobal={host?.isForge ? undefined : () => setSurface('globalPage')}
+          />
+        </Suspense>
+        <ErrorBanner error={error} onDismiss={() => setError(null)} />
+        {announcer}
+      </ActionsContext.Provider>
+    );
+  }
+
+  /* ─────────── Workspace ─────────── */
+  return (
+    <ActionsContext.Provider value={api}>
+      <a href="#main-content" className="skip-link">Skip to main content</a>
+      {announcer}
       <Header
         view={view}
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        destination={destination}
+        onSelect={(d) => go(d)}
+        workCount={workCount}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-        onResetSample={() => void handleResetSample()}
-        onSwitchScenario={(sc) => void loadSample(sc, undefined, true)}
-        onSwitchActor={(aid) => void handleSwitchActor(aid)}
-        onAdvanceClock={(m) => void handleAdvanceClock(m)}
+        onResetSample={() => void resetSample()}
+        onSwitchScenario={(sc) => void loadSample(sc)}
+        onSwitchActor={(a) => void switchActor(a)}
+        onAdvanceClock={(m) => void advanceClock(m)}
         isForge={Boolean(host?.isForge)}
+        isSampleMode={isSample}
+        onOpenSample={() => void openSampleFromLive()}
         onPreviewSurface={setSurface}
+        routines={routines}
+        onPickRoutine={(id) => void openView(id, modeRef.current, actorRef.current)}
         busy={busy}
       />
-
-      {view ? (
-        <CycleBanner
-          view={view}
-          onOpenTrial={() => setActiveTab('trial')}
-          onRestoreAll={() => void handleTrialMutation('restore', { reason: 'Restored original work from cycle banner' }, 'Original work restored.')}
-          busy={busy}
-        />
-      ) : null}
-
+      <CycleBanner />
       <main className="main-wrap" id="main-content" tabIndex={-1}>
-        <ErrorBanner error={error} onDismiss={() => setError(null)} onRetry={() => void handleRefresh()} />
-
-        {view?.environment === 'LIVE' && activeTab !== 'overview' && activeTab !== 'live' ? (
-          <LiveCapturePanel view={view} onCaptured={() => loadLiveReview(view.reviewId)} busy={busy} />
-        ) : null}
-
-        {activeTab === 'overview' ? (
-          <LandingView
-            view={view}
-            onExploreSample={async (sc = 'commercial') => {
-              await loadSample(sc, undefined, true);
-              setActiveTab('cost');
-            }}
-            onOpenLive={() => setActiveTab('live')}
-            onNavigate={setActiveTab}
-            busy={busy}
-          />
-        ) : activeTab === 'live' ? (
-          <LiveSetupView
-            isForge={Boolean(host?.isForge)}
-            onOpenSample={async () => {
-              await loadSample('commercial', undefined, true);
-              setActiveTab('cost');
-            }}
-            onOpenLiveReview={(id) => void loadLiveReview(id)}
-          />
-        ) : !view ? (
-          <div className="card">
-            <p>{busy ? 'Loading review…' : 'No review loaded.'}</p>
-            <button type="button" className="btn btn--primary" onClick={() => void loadSample('commercial', undefined, true)}>
-              Load sample workspace
-            </button>
-          </div>
-        ) : activeTab === 'define' ? (
-          <DefineView
-            key={`${view.reviewId}-v${view.config.version}`}
-            view={view}
-            onSaveVersion={handleSaveVersion}
-            onConfirmUse={handleConfirmUse}
-            onNext={() => setActiveTab('cost')}
-            busy={busy}
-          />
-        ) : activeTab === 'cost' ? (
-          <CostView view={view} onNext={() => setActiveTab('rehearse')} />
-        ) : activeTab === 'rehearse' ? (
-          <RehearseView
-            view={view}
-            assumeAllIndependent={overrides.assumeAllIndependent}
-            onToggleAssumeAll={(next) => void runRehearse({ ...overrides, assumeAllIndependent: next })}
-            onConfirmOrigin={handleConfirmOrigin}
-            missingReplyKey={overrides.missingReplyKeys[0] ?? null}
-            onSimulateMissingReply={(key) => void runRehearse({ ...overrides, missingReplyKeys: key ? [key] : [] })}
-            onNext={() => setActiveTab('repair')}
-            busy={busy}
-          />
-        ) : activeTab === 'repair' ? (
-          <RepairView
-            view={view}
-            overrides={overrides}
-            onChangeOverrides={(next) => void runRehearse(next)}
-            onResetOverrides={() => void runRehearse(EMPTY_OVERRIDES)}
-            onSaveOverrides={() =>
-              handleSaveVersion(
-                {
-                  sourceOrigins: overrides.sourceOrigins,
-                  stepMinutes: overrides.stepMinutes,
-                  stepAvailable: overrides.stepAvailable,
-                  requirementActive: overrides.requirementActive,
-                  requirementCadence: overrides.requirementCadence,
-                  routeConfirmed: overrides.routeConfirmed,
-                },
-                'Saved what-if assumptions',
-              )
-            }
-            onConfirmUse={handleConfirmUse}
-            onGoToTrial={() => setActiveTab('trial')}
-            busy={busy}
-          />
-        ) : activeTab === 'trial' ? (
-          <TrialView
-            view={view}
-            onProposeTrial={(cycleKey, startInParallel) =>
-              handleTrialMutation('proposeTrial', { cycleKey, startInParallel }, `Trial proposed for ${cycleKey}.`)
-            }
-            onSignTrial={(role: Role, scope?: string) =>
-              handleTrialMutation(
-                'signTrial',
-                { role, scope, planHash: view.trial?.planHash ?? '', cycleKey: view.trial?.cycleKey ?? '' },
-                `Signed trial as ${role}.`,
-              )
-            }
-            onPreviewStage={handlePreviewStage}
-            onStageTrial={(reviewedEffectKeys) =>
-              handleTrialMutation(
-                'stageTrial',
-                { planHash: view.trial?.planHash ?? '', reviewedEffectKeys },
-                'Replacement tasks staged.',
-              )
-            }
-            onActivateTrial={() =>
-              handleTrialMutation('activateTrial', { planHash: view.trial?.planHash ?? '' }, 'Trial activated.')
-            }
-            onAckInstruction={(scope, isResume) =>
-              handleTrialMutation('acknowledgeInstruction', { scope, isResume }, 'Instruction acknowledged.')
-            }
-            onSubmitCheck={(inp) => handleTrialMutation('submitCheck', inp, 'Scoped check response saved.')}
-            onEvaluateNow={() => handleTrialMutation('evaluateNow', {}, 'Moved to evaluation.')}
-            onPreviewFollowUps={handlePreviewFollowUps}
-            onCommitFollowUps={(effectKeys) =>
-              handleTrialMutation(
-                'commitActions',
-                { planHash: view.trial?.planHash ?? '', cycleKey: view.trial?.cycleKey ?? '', effectKeys },
-                'Follow-up work committed.',
-              )
-            }
-            onAckAction={(actionId, markContacted) =>
-              handleTrialMutation('acknowledge', { actionId, markContacted }, markContacted ? 'Human contact confirmed.' : 'Follow-up acknowledged.')
-            }
-            onWithdraw={(role, scope, reason) =>
-              handleTrialMutation('withdraw', { role, scope, reason }, 'Approval withdrawn; recovery triggered.')
-            }
-            onRestore={(scopes, reason) =>
-              handleTrialMutation('restore', { scopes, reason }, 'Original work restored.')
-            }
-            onReconcile={(actionId) => handleTrialMutation('reconcileAction', { actionId }, 'Reconciliation checked.')}
-            onCloseTrial={(disposition) => handleTrialMutation('closeTrial', { disposition }, `Trial closed (${disposition}).`)}
-            onSwitchSampleActor={(aid) => void handleSwitchActor(aid)}
-            busy={busy}
-          />
-        ) : (
-          <ImpactView
-            view={view}
-            onRecordEffort={async (inp) => {
-              setBusy(true);
-              setError(null);
-              const res = await callCommand<{ view: ReviewViewPayload; deduplicated: boolean }>(
-                'recordEffort',
-                {
-                  commandId: makeCmdId('eff'),
-                  reviewId: view.reviewId,
-                  mode: view.environment,
-                  sampleActorId: view.environment === 'SAMPLE' ? sampleActorId : undefined,
-                  ...inp,
-                },
-                { forceLocalSample: forceLocal },
-              );
-              if (res.ok) {
-                setView(res.data.view);
-                announce(res.data.deduplicated ? 'Duplicate effort entry ignored.' : 'Effort entry recorded.');
-              } else {
-                setError(res.error);
-              }
-              setBusy(false);
-            }}
-            onGoToTrial={() => setActiveTab('trial')}
-            busy={busy}
-          />
-        )}
+        <ErrorBanner error={error} onDismiss={() => setError(null)} onRetry={() => void reload()} />
+        <Suspense fallback={fallback}>
+          {wizard ? (
+            <SetupWizard
+              hostIssueKey={hostIssueKey}
+              onCancel={() => setWizard(false)}
+              onCreated={(id) => {
+                setWizard(false);
+                void (async () => {
+                  await loadRoutines(modeRef.current);
+                  await openView(id, modeRef.current);
+                  setDestination('decisions');
+                })();
+              }}
+            />
+          ) : destination === 'work' ? (
+            <MyWorkView
+              items={work.items}
+              loading={work.loading}
+              error={work.error}
+              hasReviews={routines.length > 0 || Boolean(view)}
+              onRefresh={() => void loadWork(mode, sampleActorId)}
+              onStartReview={() => (isSample ? void loadSample(scenarioKey) : setWizard(true))}
+              openReview={(id, dest, sc) => go(dest, { reviewId: id, scope: sc })}
+            />
+          ) : !view ? (
+            <div className="card stack">
+              <p>{busy ? 'Opening the review…' : 'Choose a review to continue.'}</p>
+              {isSample ? null : <button type="button" className="btn btn--primary" onClick={() => setWizard(true)}>Start a review</button>}
+            </div>
+          ) : destination === 'decisions' ? (
+            <DecisionsView onPurged={() => { setView(null); setDestination('work'); void loadRoutines(modeRef.current); void loadWork(modeRef.current, actorRef.current); }} />
+          ) : (
+            <TrialsResultsView />
+          )}
+        </Suspense>
       </main>
-    </>
+    </ActionsContext.Provider>
   );
 }

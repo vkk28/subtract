@@ -8,6 +8,7 @@ import {
   ImportWorklogsInputSchema,
   MyWorkInputSchema,
   PreviewPurgeInputSchema,
+  PreviewSourceInputSchema,
   PreviewWordingInputSchema,
   ProposeBindingInputSchema,
   ProposeSharedLinkInputSchema,
@@ -17,6 +18,7 @@ import {
   RetentionInputSchema,
   RetirementInputSchema,
   SaveValidationPlanInputSchema,
+  SuggestRoutinesInputSchema,
   type CommandResponse,
   type CommandResultMeta,
   type Concern,
@@ -29,6 +31,7 @@ import {
 import {
   addDaysLocal,
   buildPeriodWindow,
+  clusterRecurringWork,
   choose,
   compile,
   computeBreakEven,
@@ -821,6 +824,87 @@ export function getBreakEven(kit: ServiceKit, ctx: TrustedContext, raw: unknown)
       basis: 'FORECAST',
     });
     return { data: { breakEven: be, manualAlternativeSource: manual.length ? 'Recorded by the team before the recommendation' : 'Short checks everywhere with full detail at close (computed)' }, meta: meta(0, input.mode, nowIso, cid) };
+  });
+}
+
+export function suggestRoutines(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
+  const mode = modeOf(raw, 'LIVE');
+  return kit.wrap(ctx, mode, async (cid) => {
+    const input = kit.parse(SuggestRoutinesInputSchema, raw);
+    if (input.mode !== 'LIVE') throw new AppError('VALIDATION_ERROR', 'Discovery reads a live Jira site.', { retryable: false });
+    assertContextMatchesMode(ctx, 'LIVE');
+    const actorId = actorFor(ctx, 'LIVE', input);
+    const perms = await kit.deps.workSource.checkPermissions({ actorId, projectKeys: input.projectKeys, permissions: ['BROWSE_PROJECTS'] });
+    if (perms.denied.length > 0) throw new AppError('ACCESS_REQUIRED', `Missing Jira permission(s): ${perms.denied.join(', ')}.`, { retryable: false });
+    const items: Array<{ id: string; key: string; summary: string; createdAt: string; assigneeId?: string | null; labels?: string[] }> = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    let complete = false;
+    for (; pages < input.maxPages; pages++) {
+      const page = await kit.deps.workSource.searchIssuesPage({ actorId, projectKeys: input.projectKeys, explicitIssueIds: input.seedIssueIds, fields: [], nextPageToken: cursor, maxResults: 50 });
+      for (const i of page.issues) {
+        if (i.restricted || (i.labels ?? []).includes('subtract-managed') || !i.createdAt) continue;
+        items.push({ id: i.id, key: i.key, summary: i.summary, createdAt: i.createdAt, labels: i.labels });
+      }
+      cursor = page.nextPageToken;
+      if (page.isLast || !cursor) { complete = true; pages++; break; }
+    }
+    const candidates = clusterRecurringWork(items);
+    return {
+      data: {
+        candidates,
+        scanned: items.length,
+        complete,
+        notice: complete
+          ? 'Suggestions only: nothing is committed and nothing is written to Jira.'
+          : 'Only part of the project was scanned. The absence of a suggestion is not evidence that no recurring work exists. Suggestions never commit anything.',
+      },
+      meta: meta(0, 'LIVE', kit.now(ctx, 'LIVE'), cid, ['createRoutine']),
+    };
+  });
+}
+
+/** Real values and counts of the group field, so owners can map them to groups and resolve unmatched cases. */
+export function previewSource(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
+  const mode = modeOf(raw, 'LIVE');
+  return kit.wrap(ctx, mode, async (cid) => {
+    const input = kit.parse(PreviewSourceInputSchema, raw);
+    if (input.mode !== 'LIVE') throw new AppError('VALIDATION_ERROR', 'Source preview reads a live Jira site.', { retryable: false });
+    assertContextMatchesMode(ctx, 'LIVE');
+    const actorId = actorFor(ctx, 'LIVE', input);
+    const perms = await kit.deps.workSource.checkPermissions({ actorId, projectKeys: input.projectKeys, permissions: ['BROWSE_PROJECTS'] });
+    if (perms.denied.length > 0) throw new AppError('ACCESS_REQUIRED', `Missing Jira permission(s): ${perms.denied.join(', ')}.`, { retryable: false });
+    const counts = new Map<string, number>();
+    let total = 0;
+    let withoutValue = 0;
+    let withoutDate = 0;
+    let multi = 0;
+    let restricted = 0;
+    let cursor: string | null = null;
+    let complete = false;
+    const fields = [input.groupFieldId, ...(input.dateFieldId ? [input.dateFieldId] : [])];
+    for (let i = 0; i < input.maxPages; i++) {
+      const page = await kit.deps.workSource.searchIssuesPage({ actorId, projectKeys: input.projectKeys, fields, nextPageToken: cursor, maxResults: 50 });
+      for (const iss of page.issues) {
+        if (iss.restricted) { restricted++; continue; }
+        if ((iss.labels ?? []).includes('subtract-managed')) continue;
+        total++;
+        const raw = iss.fields[input.groupFieldId];
+        if (!raw) withoutValue++;
+        else {
+          const vals = raw.split('|').map((v) => v.trim()).filter(Boolean);
+          if (vals.length > 1) multi++;
+          for (const v of vals) counts.set(v, (counts.get(v) ?? 0) + 1);
+        }
+        if (input.dateFieldId && !iss.fields[input.dateFieldId]) withoutDate++;
+      }
+      cursor = page.nextPageToken;
+      if (page.isLast || !cursor) { complete = true; break; }
+    }
+    return {
+      data: { values: [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([value, count]) => ({ value, count })), total, withoutValue, withoutDate, multiValue: multi, restricted, complete },
+      meta: meta(0, 'LIVE', kit.now(ctx, 'LIVE'), cid),
+    };
   });
 }
 

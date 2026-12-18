@@ -89,6 +89,8 @@ export const RESOLVER_COMMANDS = [
   'reportStillUse',
   'resolveConcern',
   'detectChanges',
+  'suggestRoutines',
+  'previewSource',
   'archiveReview',
   'restoreArchived',
   'previewPurge',

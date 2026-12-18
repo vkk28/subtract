@@ -1,15 +1,5 @@
 import type * as ForgeBridgeNs from '@forge/bridge';
 import type { CommandResponse, ResolverCommand } from '@subtract/contracts';
-import type { TrustedContext } from '../../../src/application/context.js';
-import { SubtractService } from '../../../src/application/service.js';
-import {
-  FakeClock,
-  FakeConfluenceAdapter,
-  FakeGraphAdapter,
-  FakeJiraAdapter,
-  LocalJobQueue,
-  LocalTrialStore,
-} from '../../../src/adapters/local/index.js';
 
 type ForgeBridgeModule = typeof ForgeBridgeNs;
 let cachedForgeBridge: ForgeBridgeModule | null | undefined;
@@ -54,25 +44,16 @@ export interface HostContext {
   };
 }
 
-const TESTER_KEY = 'subtract_tester_ns_v1';
-const STORE_PREFIX = 'subtract_sample_store_v1:';
-const CLOCK_PREFIX = 'subtract_sample_clock_v1:';
-
-function getOrCreateTesterNamespace(): string {
-  try {
-    const existing = window.localStorage.getItem(TESTER_KEY);
-    if (existing) return existing;
-    const generated =
-      typeof window.crypto?.randomUUID === 'function'
-        ? window.crypto.randomUUID()
-        : `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-    window.localStorage.setItem(TESTER_KEY, generated);
-    return generated;
-  } catch {
-    return 'ephemeral-tester';
+import type { LocalSampleBridge as LocalBridge } from './localSample.js';
+let cachedLocal: LocalBridge | null = null;
+let cachedHost: HostContext | null = null;
+async function getLocal(): Promise<LocalBridge> {
+  if (!cachedLocal) {
+    const mod = await import('./localSample.js');
+    cachedLocal = new mod.LocalSampleBridge();
   }
+  return cachedLocal;
 }
-
 function readQueryCapabilities(): HostContext['capabilities'] {
   const params = new URLSearchParams(window.location.search);
   return {
@@ -81,156 +62,6 @@ function readQueryCapabilities(): HostContext['capabilities'] {
     rovoEnabled: params.get('rovo') !== 'off',
   };
 }
-
-class LocalSampleBridge {
-  private readonly service: SubtractService;
-  private readonly store: LocalTrialStore;
-  private readonly namespace: string;
-  private readonly clock: FakeClock;
-
-  constructor() {
-    this.namespace = getOrCreateTesterNamespace();
-    let initialJson: string | null = null;
-    let initialClock = '2026-12-04T11:30:00Z';
-    try {
-      initialJson = window.localStorage.getItem(STORE_PREFIX + this.namespace);
-      initialClock = window.localStorage.getItem(CLOCK_PREFIX + this.namespace) ?? initialClock;
-    } catch {
-      // ignore
-    }
-
-    this.clock = new FakeClock(initialClock);
-    const saveClock = (iso: string) => {
-      try {
-        window.localStorage.setItem(CLOCK_PREFIX + this.namespace, iso);
-      } catch {
-        // ignore
-      }
-    };
-    const origSet = this.clock.setIso.bind(this.clock);
-    const origAdv = this.clock.advanceMinutes.bind(this.clock);
-    this.clock.setIso = (iso: string) => {
-      origSet(iso);
-      saveClock(this.clock.now());
-    };
-    this.clock.advanceMinutes = (m: number) => {
-      origAdv(m);
-      saveClock(this.clock.now());
-    };
-
-    this.store = new LocalTrialStore({
-      autoMigrate: true,
-      initialJson,
-      onPersist: (json) => {
-        try {
-          window.localStorage.setItem(STORE_PREFIX + this.namespace, json);
-        } catch {
-          // ignore
-        }
-      },
-    });
-
-    const jira = new FakeJiraAdapter();
-    const confluence = new FakeConfluenceAdapter();
-    confluence.addPage({
-      id: 'brief-100',
-      title: 'Commercial Operations Operating Brief',
-      spaceKey: 'OPS',
-      version: 7,
-      visibleText:
-        'Regional leads must submit all five detailed update packs every Friday by 13:00 UTC. Operations shares a single reviewed list of blocked campaigns and promised-date changes every Friday afternoon. Finance checks the linked Monthly Finance Close Checklist at month end.',
-      updatedAt: '2026-10-08T15:00:00Z',
-      disclosureLevel: 'SHARED_SUMMARY',
-    });
-
-    const graph = new FakeGraphAdapter();
-    const clocks = new Map();
-    clocks.set(`sample-ns:${this.namespace}`, this.clock);
-
-    this.service = new SubtractService({
-      store: this.store,
-      sampleStore: this.store,
-      workSource: jira,
-      workWriter: jira,
-      pageSource: confluence,
-      graphDiscovery: graph,
-      queue: new LocalJobQueue(),
-      clock: this.clock,
-      sampleClocks: clocks,
-    });
-  }
-
-  private buildCtx(): TrustedContext {
-    const caps = readQueryCapabilities();
-    return {
-      installationId: `local:${this.namespace}`,
-      cloudId: `local-cloud:${this.namespace}`,
-      actorId: 'sample:actor:coord-ops',
-      isAuthenticated: true,
-      environment: 'SAMPLE',
-      isForgeHosted: false,
-      testerNamespace: this.namespace,
-      capabilities: {
-        ...caps,
-        jiraWriteEnabled: false,
-      },
-    };
-  }
-
-  async invoke<T>(command: ResolverCommand, payload?: unknown): Promise<CommandResponse<T>> {
-    const ctx = this.buildCtx();
-    const svc = this.service as unknown as Record<string, (c: TrustedContext, p?: unknown) => Promise<unknown>>;
-    const fn = svc[command];
-    if (typeof fn !== 'function') {
-      return {
-        ok: false,
-        error: {
-          code: 'UNSUPPORTED_ACTION',
-          message: `Unsupported command: ${command}`,
-          retryable: false,
-          correlationId: 'local-unsupported',
-        },
-      };
-    }
-    const result = await fn.call(this.service, ctx, payload);
-    if (command === 'checkAutomationMode') {
-      return {
-        ok: true,
-        data: result as T,
-        meta: {
-          revision: 0,
-          mode: 'SAMPLE',
-          evidenceStatus: 'COMPLETE',
-          nextActions: [],
-          correlationId: 'local-auto',
-          now: this.clock.now(),
-          schemaReady: true,
-        },
-      };
-    }
-    if (command === 'resetSample') {
-      const scenario = (payload as { scenarioKey?: string } | undefined)?.scenarioKey;
-      try {
-        window.localStorage.setItem(
-          CLOCK_PREFIX + this.namespace,
-          scenario === 'hr' ? '2026-11-09T10:00:00Z' : '2026-12-04T11:30:00Z',
-        );
-      } catch {
-        // ignore
-      }
-    }
-    return JSON.parse(JSON.stringify(result)) as CommandResponse<T>;
-  }
-}
-
-let cachedLocal: LocalSampleBridge | null = null;
-let cachedHost: HostContext | null = null;
-
-function getLocal(): LocalSampleBridge {
-  if (!cachedLocal) cachedLocal = new LocalSampleBridge();
-  return cachedLocal;
-}
-
 export function isInsideForge(): boolean {
   try {
     return window.self !== window.top;
@@ -337,7 +168,7 @@ export async function callCommand<T>(
       };
     }
   }
-  return getLocal().invoke<T>(command, payload);
+  return (await getLocal()).invoke<T>(command, payload);
 }
 
 export async function openRovoAssistant(prompt: string): Promise<{ opened: boolean; reason?: string }> {
@@ -420,4 +251,62 @@ export function makeCmdId(prefix = 'cmd'): string {
     return `${prefix}-${window.crypto.randomUUID().slice(0, 12)}`;
   }
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/* ───────────── Host-aware deep links (review, destination, group, cycle) ───────────── */
+
+export type Destination = 'work' | 'decisions' | 'trials';
+
+export interface DeepLink {
+  reviewId?: string;
+  view?: Destination;
+  scope?: string;
+  cycle?: string;
+}
+
+type ForgeHistory = {
+  location: { search: string };
+  replace: (to: string) => void;
+  listen: (cb: (loc: { search: string }) => void) => () => void;
+};
+let cachedHistory: ForgeHistory | null | undefined;
+
+async function getHistory(): Promise<ForgeHistory | null> {
+  if (cachedHistory !== undefined) return cachedHistory;
+  const bridge = await loadForgeBridge();
+  try {
+    cachedHistory = bridge ? ((await bridge.view.createHistory()) as unknown as ForgeHistory) : null;
+  } catch {
+    cachedHistory = null;
+  }
+  return cachedHistory;
+}
+
+function parseSearch(search: string): DeepLink {
+  const p = new URLSearchParams(search);
+  const view = p.get('view') ?? p.get('tab');
+  const dest: Destination | undefined = view === 'work' || view === 'decisions' || view === 'trials' ? view : undefined;
+  return { reviewId: p.get('reviewId') ?? undefined, view: dest, scope: p.get('scope') ?? undefined, cycle: p.get('cycle') ?? undefined };
+}
+
+/** Reads the destination from the host URL. Never contains customer text or case IDs. */
+export async function readDeepLink(): Promise<DeepLink> {
+  const history = await getHistory();
+  return parseSearch(history ? history.location.search : window.location.search);
+}
+
+/** Keeps the URL in step with the screen so reload, Back and reopening land in the same place. */
+export async function writeDeepLink(link: DeepLink): Promise<void> {
+  const p = new URLSearchParams();
+  if (link.reviewId) p.set('reviewId', link.reviewId);
+  if (link.view) p.set('view', link.view);
+  if (link.scope) p.set('scope', link.scope);
+  if (link.cycle) p.set('cycle', link.cycle);
+  const qs = p.toString();
+  const history = await getHistory();
+  if (history) {
+    history.replace(`?${qs}`);
+    return;
+  }
+  window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
 }

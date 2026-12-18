@@ -518,3 +518,83 @@ export function isWithinLocalWorkingHours(nowIso: string, zone: string, start = 
   const [eh, em] = end.split(':').map(Number);
   return mins >= sh! * 60 + sm! && mins < eh! * 60 + em!;
 }
+
+/* ───────────────────────── Recurring-work discovery (§6) ───────────────────────── */
+
+export interface WorkItemObservation {
+  id: string;
+  key: string;
+  summary: string;
+  createdAt: string;
+  assigneeId?: string | null;
+  labels?: string[];
+}
+
+export interface RecurringCandidate {
+  /** Stable ID derived from the normalized title. */
+  id: string;
+  /** Normalized, date-free label (raw text of individual items is not retained). */
+  label: string;
+  cadence: 'WEEKLY' | 'BIWEEKLY' | 'MONTHLY' | 'IRREGULAR';
+  medianGapDays: number;
+  occurrences: Array<{ key: string; createdAt: string }>;
+  assigneeIds: string[];
+  /** Plain explanation of why this was suggested. */
+  reason: string;
+}
+
+const MONTHS = /\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|jun(e)?|jul(y)?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)\b/g;
+
+export function normalizeRecurringTitle(summary: string): string {
+  return summary
+    .toLowerCase()
+    .replace(/\b\d{1,4}([-/.]\d{1,2}){1,2}\b/g, ' ')
+    .replace(MONTHS, ' ')
+    .replace(/\b(q[1-4]|w\d{1,2}|week\s*\d{1,2}|wk\s*\d{1,2})\b/g, ' ')
+    .replace(/[0-9]+/g, ' ')
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Explainable clustering of repeated creation: same normalized title at least three times, with the
+ * cadence taken from the median gap between creations. Suggestions create no commitments; a sparse or
+ * partial scan is never evidence that no recurring work exists.
+ */
+export function clusterRecurringWork(items: ReadonlyArray<WorkItemObservation>, minOccurrences = 3): RecurringCandidate[] {
+  const groups = new Map<string, WorkItemObservation[]>();
+  for (const it of items) {
+    const key = normalizeRecurringTitle(it.summary);
+    if (key.length < 4) continue;
+    groups.set(key, [...(groups.get(key) ?? []), it]);
+  }
+  const out: RecurringCandidate[] = [];
+  for (const [label, list] of groups) {
+    if (list.length < minOccurrences) continue;
+    const sorted = [...list].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    const gaps: number[] = [];
+    for (let i = 1; i < sorted.length; i++) gaps.push((Date.parse(sorted[i]!.createdAt) - Date.parse(sorted[i - 1]!.createdAt)) / 86_400_000);
+    const ordered = [...gaps].sort((a, b) => a - b);
+    const median = ordered[Math.floor(ordered.length / 2)] ?? 0;
+    const cadence: RecurringCandidate['cadence'] = median >= 5 && median <= 9 ? 'WEEKLY' : median >= 12 && median <= 16 ? 'BIWEEKLY' : median >= 26 && median <= 33 ? 'MONTHLY' : 'IRREGULAR';
+    const assignees = [...new Set(sorted.map((s) => s.assigneeId).filter((x): x is string => Boolean(x)))].sort();
+    const dates = sorted.slice(-4).map((s) => s.createdAt.slice(0, 10));
+    out.push({
+      id: `cand-${digestShort(label)}`,
+      label,
+      cadence,
+      medianGapDays: Math.round(median * 10) / 10,
+      occurrences: sorted.map((s) => ({ key: s.key, createdAt: s.createdAt })),
+      assigneeIds: assignees,
+      reason: `${sorted.length} issues with the same title pattern were created ${cadence === 'IRREGULAR' ? 'irregularly' : `about every ${Math.round(median)} days`} (latest: ${dates.join(', ')}).`,
+    });
+  }
+  return out.sort((a, b) => b.occurrences.length - a.occurrences.length || a.label.localeCompare(b.label));
+}
+
+function digestShort(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}

@@ -78,5 +78,7 @@ bind('previewPurge', (s, ctx, p) => s.previewPurge(ctx, p));
 bind('importWorklogs', (s, ctx, p) => s.importWorklogs(ctx, p));
 bind('getBreakEven', (s, ctx, p) => s.getBreakEven(ctx, p));
 bind('detectChanges', (s, ctx, p) => s.detectChanges(ctx, p));
+bind('suggestRoutines', (s, ctx, p) => s.suggestRoutines(ctx, p));
+bind('previewSource', (s, ctx, p) => s.previewSource(ctx, p));
 bind('runRetention', (s, ctx) => s.runRetention(ctx));
 export const handler = resolver.getDefinitions();

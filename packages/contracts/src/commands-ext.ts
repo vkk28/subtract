@@ -172,3 +172,21 @@ export const BreakEvenInputSchema = z.object({
   /** Cadence of the comparison (the strongest manual alternative per occurrence is taken from the validation plan when present). */
   cadence: CadenceSchema.optional(),
 });
+
+export const SuggestRoutinesInputSchema = z.object({
+  mode: EnvironmentModeSchema.default('LIVE'),
+  sampleActorId: OpaqueIdSchema.optional(),
+  projectKeys: z.array(z.string().min(1).max(64)).min(1).max(10),
+  /** Review one specific issue, saved selection or page as the starting point instead of scanning projects. */
+  seedIssueIds: z.array(OpaqueIdSchema).max(100).optional(),
+  maxPages: z.number().int().min(1).max(10).default(4),
+});
+
+export const PreviewSourceInputSchema = z.object({
+  mode: EnvironmentModeSchema.default('LIVE'),
+  sampleActorId: OpaqueIdSchema.optional(),
+  projectKeys: z.array(z.string().min(1).max(64)).min(1).max(10),
+  groupFieldId: z.string().min(1).max(120),
+  dateFieldId: z.string().min(1).max(120).optional(),
+  maxPages: z.number().int().min(1).max(10).default(4),
+});
