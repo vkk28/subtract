@@ -127,13 +127,13 @@ There are two builds from the same source:
 | Accessibility, narrow screens, logo sizes, isolation | [tests/e2e/review.spec.ts](tests/e2e/review.spec.ts) |
 | What was run and what was not | [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md), [docs/TESTING.md](docs/TESTING.md) |
 
-Last local run: 136 unit, contract, integration and regression tests and 18 browser tests passed. CI runs the same `npm run verify` ([workflow](.github/workflows/ci.yml)); it has not yet run on GitHub.
+Last local run: 137 unit, contract, integration and regression tests and 18 browser tests passed. CI runs the same `npm run verify` ([workflow](.github/workflows/ci.yml)); it has not yet run on GitHub.
 
 ## Limits
 
 - **Not deployed from this branch.** The live Jira, Confluence, Rovo and Automation behavior was observed on an earlier build. It has not been repeated on this code, and authenticated `forge lint` has not been run on the new manifest.
 - **No measured outcomes** and no pilot. Every saving shown is modeled.
-- Capture time and payload size for a large (about 150 issue) capture are not yet measured.
+- A 151-issue capture was measured only against in-memory adapters (about 16 ms, review payload about 714 KiB). Capture time against a real Jira site is not measured.
 - Real trial expiry, a `SKIP` output and Rovo Studio MCP have not been observed live.
 
 ## Repository map

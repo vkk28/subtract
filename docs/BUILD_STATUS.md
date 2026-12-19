@@ -9,7 +9,7 @@ Source brief: `SUBTRACT_CODEGEIST_2026_IMPLEMENTATION.md`. Nothing here has been
 |---|---|
 | typecheck (root + `@subtract/review-ui`) | 0 errors |
 | lint | 0 errors, 0 warnings |
-| vitest | 21 files, 136 tests passed |
+| vitest | 22 files, 137 tests passed |
 | build + asset check | passed (3 relative refs) |
 | offline manifest check (`@forge/manifest` schema) | passed |
 | Playwright | 18 passed (sample flow, HR transfer case, deep link, keyboard, logo at 16/24/32/96 px, two-context isolation, no horizontal scroll at 320/420/640/1280 px, axe WCAG 2 A/AA on all three destinations in light and dark) |
@@ -35,7 +35,7 @@ A new scope, `read:jira-user`, resolves and searches people for setup. Adding a 
 - Deploy of this branch to a Forge development environment, and every live Jira/Confluence/Rovo/Automation check against it.
 - The live results recorded below were observed on the earlier v2.21.0 build and have not been repeated on this code.
 - Authenticated `forge lint` on the new manifest.
-- Capture timing and payload size for a 151-issue capture (no measurement yet).
+- Capture timing against a real Jira site. Measured locally only: a 151-issue capture takes about 16 ms against in-memory adapters, and the resulting review payload is about 714 KiB (`tests/regression/capture-budget.test.ts`, budgets 10 s and 1.5 MB). Real Jira latency is not measured; the payload size is a candidate to trim.
 - Supervised pilot and any field-measured effort savings. All savings figures in the README are modeled.
 - Real trial expiry, a `SKIP` output, Rovo Studio MCP.
 

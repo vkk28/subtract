@@ -147,5 +147,12 @@ export function ValidationPanel() {
 }
 
 function RunResult({ run }: { run: ReviewViewPayload['runs'][number] }) {
-  return <span className={`lozenge ${run.matchingListPeriods === run.totalPeriods ? 'lozenge--success' : 'lozenge--danger'}`}>{run.matchingListPeriods === run.totalPeriods ? 'Lists match' : 'Misses found'}</span>;
+  const match = run.matchingListPeriods === run.totalPeriods;
+  return (
+    <span>
+      <span className={`lozenge ${match ? 'lozenge--success' : 'lozenge--danger'}`}>{match ? 'Lists match' : 'Misses found'}</span>{' '}
+      <span className={`lozenge ${run.independent ? 'lozenge--success' : ''}`} data-testid="run-independence">{run.independent ? 'Independent check' : 'Not independent'}</span>
+      {run.periodProblems && run.periodProblems.length > 0 ? <span className="muted" style={{ display: 'block' }}>{run.periodProblems.join(' ')}</span> : null}
+    </span>
+  );
 }

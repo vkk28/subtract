@@ -248,6 +248,9 @@ export interface ReviewViewPayload {
     frozen: boolean;
     matchingListPeriods?: number;
     totalPeriods?: number;
+    independent?: boolean;
+    periodProblems?: string[];
+    evaluatedBy?: string;
   }>;
   auditEvents: AuditEvent[];
   cycleHistory: Array<{ cycleKey: string; revision: number; disposition: string; planHash: string; recordedAt: string }>;
@@ -1185,6 +1188,9 @@ export class SubtractService {
         frozen: r.frozen,
         matchingListPeriods: r.comparison?.matchingListPeriods,
         totalPeriods: r.comparison?.totalPeriods,
+        independent: r.independent,
+        periodProblems: r.periodProblems,
+        evaluatedBy: r.evaluatedBy,
       })),
       auditEvents,
       cycleHistory: cycleHistory.map((c) => ({
