@@ -131,7 +131,7 @@ Last local run: 137 unit, contract, integration and regression tests and 18 brow
 
 ## Limits
 
-- **Deployed to `development` as 3.0.0, but the site installation is not yet upgraded** (`forge install --upgrade` is pending). The live Jira, Confluence, Rovo and Automation behavior was observed on an earlier build. It has not been repeated on this code, and authenticated `forge lint` has not been run on the new manifest.
+- **Deployed to `development` as 3.0.0 and the demo-site installation is upgraded, but no live walkthrough has been run on it.** The earlier live Jira, Confluence, Rovo and Automation behavior was observed on an earlier build. It has not been repeated on this code, and authenticated `forge lint` has not been run on the new manifest.
 - **No measured outcomes** and no pilot. Every saving shown is modeled.
 - A 151-issue capture was measured only against in-memory adapters (about 16 ms, review payload about 714 KiB). Capture time against a real Jira site is not measured.
 - Real trial expiry, a `SKIP` output and Rovo Studio MCP have not been observed live.
