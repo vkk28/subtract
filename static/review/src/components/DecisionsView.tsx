@@ -7,6 +7,7 @@ import { useActions } from './actions.js';
 const WhatIfPanel = lazy(() => import('./WhatIfPanel.js').then((m) => ({ default: m.WhatIfPanel })));
 const WordingPanel = lazy(() => import('./WordingPanel.js').then((m) => ({ default: m.WordingPanel })));
 const ValidationPanel = lazy(() => import('./ValidationPanel.js').then((m) => ({ default: m.ValidationPanel })));
+const ReplaceAtSourcePanel = lazy(() => import('./SharedPanel.js').then((m) => ({ default: m.ReplaceAtSourcePanel })));
 const SharedPanel = lazy(() => import('./SharedPanel.js').then((m) => ({ default: m.SharedPanel })));
 const SettingsPanel = lazy(() => import('./SettingsPanel.js').then((m) => ({ default: m.SettingsPanel })));
 
@@ -35,7 +36,7 @@ export function DecisionsView({ onPurged }: { onPurged: () => void }) {
         {tab === 'whatif' ? <WhatIfPanel /> : null}
         {tab === 'wording' ? <WordingPanel /> : null}
         {tab === 'validation' ? <ValidationPanel /> : null}
-        {tab === 'shared' ? <SharedPanel /> : null}
+        {tab === 'shared' ? <><SharedPanel /><div className="section-gap"><ReplaceAtSourcePanel /></div></> : null}
         {tab === 'sources' ? <SourcePanel /> : null}
         {tab === 'settings' ? <SettingsPanel onPurged={onPurged} /> : null}
       </Suspense>

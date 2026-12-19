@@ -203,6 +203,7 @@ modules:
       name: SUBTRACT Pricing MCP
       tools:
         - price_request
+        - explain_gap
 
   automation:actionProvider:
     - key: subtract-automation-provider

@@ -6,6 +6,10 @@ import {
   ExitParallelInputSchema,
   FindPassageInputSchema,
   ImportWorklogsInputSchema,
+  ListReplacementsInputSchema,
+  ProposeReplacementInputSchema,
+  RecordReplacementObservationInputSchema,
+  StartReplacementInputSchema,
   MyWorkInputSchema,
   PreviewPurgeInputSchema,
   PreviewSourceInputSchema,
@@ -36,10 +40,12 @@ import {
   compile,
   computeBreakEven,
   detectChanges,
+  evaluateReplacement,
   findPassageMatches,
   isWithinLocalWorkingHours,
   prioritizeQuestions,
   previewWordingChange,
+  proposeSourceReplacement,
   resolveOccurrenceDate,
   retirementReport,
   unionCost,
@@ -51,7 +57,7 @@ import { assertContextMatchesMode, assertNoSampleIdInLive, resolveEffectiveActor
 import { AppError, makeOpaqueId } from './errors';
 import { digestCanonical } from './hashing';
 import { resolveAllInstructions } from './instructions';
-import type { NotificationRow, RoutineHeadRow, ServiceDependencies, SharedTaskRow, TrialStore } from './ports';
+import type { NotificationRow, ReplacementRecord, RoutineHeadRow, ServiceDependencies, SharedTaskRow, TrialStore } from './ports';
 import { getPlanningSnapshot } from './snapshots';
 
 /** Protected helpers of the core service exposed to command implementations. */
@@ -388,12 +394,12 @@ export function confirmSharedLink(kit: ServiceKit, ctx: TrustedContext, raw: unk
     const actorId = actorFor(ctx, input.mode, input);
     const { store, tenantKey, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
     requireParticipant(config, actorId);
-    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.taskKey === input.taskKey);
+    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.taskKey === input.taskKey && (r.kind ?? 'SHARED') === 'SHARED');
     const mine = rows.find((r) => r.routineId === config.id && r.stepId === input.stepId);
     if (!mine) throw new AppError('NOT_FOUND', 'Shared task not found.', { retryable: false });
     if (mine.ownerActorId !== actorId) throw new AppError('ACCESS_REQUIRED', 'Only the owner of this task can confirm that it is the same work.', { retryable: false });
     await store.saveSharedTask(tenantKey, { ...mine, status: input.decision === 'CONFIRM' ? 'CONFIRMED' : 'DISMISSED', confirmedBy: actorId, updatedAt: nowIso });
-    const after = (await store.listSharedTasks(tenantKey)).filter((r) => r.taskKey === input.taskKey);
+    const after = (await store.listSharedTasks(tenantKey)).filter((r) => r.taskKey === input.taskKey && (r.kind ?? 'SHARED') === 'SHARED');
     const live = after.length > 0 && after.every((r) => r.status === 'CONFIRMED');
     return { data: { taskKey: input.taskKey, confirmedByAll: live, pending: after.filter((r) => r.status !== 'CONFIRMED').map((r) => r.ownerActorId) }, meta: meta(0, input.mode, nowIso, cid) };
   });
@@ -406,7 +412,7 @@ export function listSharedTasks(kit: ServiceKit, ctx: TrustedContext, raw: unkno
     await kit.ensureSchema(input.mode);
     const actorId = actorFor(ctx, input.mode, input as { sampleActorId?: string });
     const { store, tenantKey } = kit.resolveStore(ctx, input.mode);
-    const rows = await store.listSharedTasks(tenantKey);
+    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => (r.kind ?? 'SHARED') === 'SHARED');
     const visible: Array<SharedTaskRow & { restricted: boolean }> = [];
     for (const r of rows) {
       const cfg = await loadLiveCandidateConfig(kit, ctx, input.mode, r.routineId, actorId);
@@ -429,7 +435,7 @@ export function getRetirementReport(kit: ServiceKit, ctx: TrustedContext, raw: u
     const report = retirementReport(config, period, input.stepId);
     if (!report) throw new AppError('NOT_FOUND', 'Step not found.', { retryable: false });
     // Other routines sharing this task: show only what the caller may see; restricted ones are a safe block.
-    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.status === 'CONFIRMED');
+    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.status === 'CONFIRMED' && (r.kind ?? 'SHARED') === 'SHARED');
     const keys = rows.filter((r) => r.routineId === config.id && r.stepId === input.stepId).map((r) => r.taskKey);
     const others: Array<{ restricted: boolean; routineTitle?: string; feasible?: boolean; savingsMinutes?: number; blocker?: string | null }> = [];
     let acrossFeasible = report.feasible;
@@ -454,7 +460,7 @@ export function getRetirementReport(kit: ServiceKit, ctx: TrustedContext, raw: u
 
 export async function sharedUnionPreview(kit: ServiceKit, ctx: TrustedContext, actorId: string, mode: EnvironmentMode, nowIso: string) {
   const { store, tenantKey } = kit.resolveStore(ctx, mode);
-  const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.status === 'CONFIRMED');
+  const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.status === 'CONFIRMED' && (r.kind ?? 'SHARED') === 'SHARED');
   const routines = new Map<string, RoutineConfig>();
   for (const r of rows) {
     if (routines.has(r.routineId)) continue;
@@ -914,3 +920,111 @@ function modeOf(raw: unknown, fallback: EnvironmentMode): EnvironmentMode {
 }
 
 export { resolveAllInstructions, assertNoSampleIdInLive };
+
+/* ───────────────────────── §13 replace the last check at its source ───────────────────────── */
+
+function replacementKey(routineId: string, scope: string): string {
+  return `replace:${routineId}:${scope}`;
+}
+function scopeOwner(config: RoutineConfig, scopeId: string): string | undefined {
+  return config.scopes.find((x) => x.id === scopeId)?.ownerId;
+}
+
+export function proposeReplacement(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
+  const mode = modeOf(raw, 'LIVE');
+  return kit.wrap(ctx, mode, async (cid) => {
+    const input = kit.parse(ProposeReplacementInputSchema, raw);
+    const actorId = actorFor(ctx, input.mode, input);
+    const { config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
+    requireParticipant(config, actorId);
+    const proposal = proposeSourceReplacement(config, input.scope, input.costs);
+    return { data: { proposal, reason: proposal ? null : 'This group has no check that depends on preparation, so there is nothing to replace.' }, meta: meta(0, input.mode, nowIso, cid) };
+  });
+}
+
+export function startReplacement(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
+  const mode = modeOf(raw, 'LIVE');
+  return kit.wrap(ctx, mode, async (cid) => {
+    const input = kit.parse(StartReplacementInputSchema, raw);
+    const actorId = actorFor(ctx, input.mode, input);
+    const { store, tenantKey, head, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
+    const me = requireParticipant(config, actorId);
+    const owner = scopeOwner(config, input.scope);
+    if (!owner) throw new AppError('NOT_FOUND', 'Unknown group.', { retryable: false });
+    if (actorId !== owner && !hasRole(me, 'COORDINATOR')) throw new AppError('ACCESS_REQUIRED', 'Only the group owner or a coordinator can start collecting replacement evidence.', { retryable: false });
+    requireRevision(head, input.expectedRevision);
+    const rule = config.sourceRules.find((r) => r.scope === input.scope && r.origin === 'REQUIRES_STEP');
+    if (!rule) throw new AppError('VALIDATION_ERROR', 'This group has no preparation-dependent source to replace.', { retryable: false });
+    const taskKey = replacementKey(config.id, input.scope);
+    const existing = (await store.listSharedTasks(tenantKey)).find((r) => r.taskKey === taskKey);
+    if (!existing) {
+      const record: ReplacementRecord = { scopeId: input.scope, sourceRuleId: rule.id, previousOrigin: 'REQUIRES_STEP', startedBy: actorId, startedAt: nowIso, observations: [], status: 'COLLECTING' };
+      await store.saveSharedTask(tenantKey, { taskKey, routineId: config.id, stepId: rule.id, status: 'SUGGESTED', confirmedBy: null, ownerActorId: owner, label: `Record ${rule.field} at commitment`, updatedAt: nowIso, kind: 'REPLACEMENT', replacement: record });
+    }
+    await kit.audit(store, tenantKey, config.id, head.revision, actorId, 'START_REPLACEMENT', input.scope, 'Started collecting evidence from a replacement source', 'OK', `Collecting ${rule.field}`, cid, nowIso);
+    return { data: { taskKey }, meta: meta(head.revision, input.mode, nowIso, cid, ['recordReplacementObservation']) };
+  });
+}
+
+export function recordReplacementObservation(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
+  const mode = modeOf(raw, 'LIVE');
+  return kit.wrap(ctx, mode, async (cid) => {
+    const input = kit.parse(RecordReplacementObservationInputSchema, raw);
+    const actorId = actorFor(ctx, input.mode, input);
+    const { store, tenantKey, head, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
+    const me = requireParticipant(config, actorId);
+    const owner = scopeOwner(config, input.scope);
+    if (!owner) throw new AppError('NOT_FOUND', 'Unknown group.', { retryable: false });
+    if (actorId !== owner && !hasRole(me, 'COORDINATOR')) throw new AppError('ACCESS_REQUIRED', 'Only the group owner or a coordinator can record replacement evidence.', { retryable: false });
+    requireRevision(head, input.expectedRevision);
+    const taskKey = replacementKey(config.id, input.scope);
+    const row = (await store.listSharedTasks(tenantKey)).find((r) => r.taskKey === taskKey && r.kind === 'REPLACEMENT');
+    if (!row?.replacement) throw new AppError('NOT_FOUND', 'Start collecting evidence for this group first.', { retryable: false });
+    const rec = row.replacement;
+    // One observation per occurrence and phase: a later entry for the same period replaces the earlier one.
+    const observations = [...rec.observations.filter((o) => !(o.periodKey === input.periodKey && o.preparationRan === input.preparationRan)), { periodKey: input.periodKey, recordedAt: nowIso, origin: input.origin, beforePreparation: input.beforePreparation, preparationRan: input.preparationRan }];
+    const evaluation = evaluateReplacement(observations);
+    const wasApplied = Boolean(rec.appliedAt);
+    let nextRecord: ReplacementRecord = { ...rec, observations, status: evaluation.status };
+    let published: { head: typeof head; config: RoutineConfig } | null = null;
+    const ruleIdx = config.sourceRules.findIndex((r) => r.id === rec.sourceRuleId);
+    if (ruleIdx < 0) throw new AppError('NOT_FOUND', 'The source rule no longer exists.', { retryable: false });
+    if (evaluation.status === 'QUALIFIED' && !wasApplied && input.confirmIfQualified) {
+      // Only the accountable owner can change the origin that authorizes a reduction.
+      if (actorId !== owner) throw new AppError('ACCESS_REQUIRED', 'Only the accountable owner can confirm the new origin.', { retryable: false, nextAction: `Ask ${owner} to confirm.` });
+      const rules = config.sourceRules.map((r, i) => (i === ruleIdx ? { ...r, origin: 'INDEPENDENT' as const, confirmed: true, confirmedBy: actorId, confirmedAt: nowIso, sourceReference: 'Recorded at the point of commitment (replacement evidence qualified)' } : r));
+      published = await kit.publish({ store, tenantKey, head, draft: { ...config, version: config.version + 1, sourceRules: rules }, actorId, nowIso, reason: `Confirmed ${config.sourceRules[ruleIdx]!.field} is now recorded independently of preparation`, correlationId: cid, operation: 'APPLY_REPLACEMENT', expectedRevision: input.expectedRevision, changedScope: input.scope, summary: 'Replacement source qualified; owner confirmed.' });
+      nextRecord = { ...nextRecord, appliedAt: nowIso };
+    } else if (evaluation.status === 'REOPENED' && wasApplied) {
+      // Safety changes take effect immediately: the dependency is open again and affected work returns to the original.
+      const t = head.controlData;
+      const rules = config.sourceRules.map((r, i) => (i === ruleIdx ? { ...r, origin: rec.previousOrigin, confirmed: false, confirmedBy: undefined, confirmedAt: undefined } : r));
+      let nextState: TrialState = head.state;
+      let nextControl: TrialControlData | null = t;
+      if (t && (head.state === 'ACTIVE' || head.state === 'EVALUATING')) {
+        nextState = 'RECOVERING';
+        nextControl = { ...t, instructionsValid: false, instructionsRevokedScopes: [...new Set([...t.instructionsRevokedScopes, input.scope])], restoredScopes: [...new Set([...t.restoredScopes, input.scope])], recoveryReason: 'The replacement source stopped arriving or changed origin.', recoveryLog: [...t.recoveryLog, { scope: input.scope, fact: 'INSTRUCTION_REVOKED' as const, at: nowIso, by: actorId, reason: 'Replacement source reopened' }], instructionAcks: t.instructionAcks.map((a) => (!a.scope || a.scope === input.scope ? { ...a, revokedAt: a.revokedAt ?? nowIso } : a)) };
+      } else if (t && ['AWAITING_APPROVAL', 'STAGING', 'PARALLEL'].includes(head.state)) {
+        nextState = 'NEEDS_REVIEW';
+        nextControl = { ...t, instructionsValid: false, blockReasons: [...t.blockReasons, 'A replacement source no longer qualifies; approvals are invalid.'] };
+      }
+      published = await kit.publish({ store, tenantKey, head, draft: { ...config, version: config.version + 1, sourceRules: rules }, actorId, nowIso, reason: 'Replacement source reopened the dependency', correlationId: cid, operation: 'REOPEN_REPLACEMENT', expectedRevision: input.expectedRevision, nextState, nextControl, changedScope: input.scope, summary: 'Dependency reopened; affected group returns to original work.' });
+      nextRecord = { ...nextRecord, appliedAt: undefined };
+    }
+    await store.saveSharedTask(tenantKey, { ...row, replacement: nextRecord, status: nextRecord.appliedAt ? 'CONFIRMED' : 'SUGGESTED', confirmedBy: nextRecord.appliedAt ? actorId : null, updatedAt: nowIso });
+    return { data: { evaluation, applied: Boolean(nextRecord.appliedAt), reopened: evaluation.status === 'REOPENED', revision: (published?.head ?? head).revision }, meta: meta((published?.head ?? head).revision, input.mode, nowIso, cid) };
+  });
+}
+
+export function listReplacements(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
+  const mode = modeOf(raw, 'LIVE');
+  return kit.wrap(ctx, mode, async (cid) => {
+    const input = kit.parse(ListReplacementsInputSchema, raw);
+    const actorId = actorFor(ctx, input.mode, input);
+    const { store, tenantKey, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
+    requireParticipant(config, actorId);
+    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.kind === 'REPLACEMENT' && r.routineId === config.id);
+    const items = rows.map((r) => ({ taskKey: r.taskKey, scope: r.replacement!.scopeId, label: r.label, startedAt: r.replacement!.startedAt, applied: Boolean(r.replacement!.appliedAt), observations: r.replacement!.observations, evaluation: evaluateReplacement(r.replacement!.observations) }));
+    return { data: { replacements: items }, meta: meta(0, input.mode, nowIso, cid) };
+  });
+}

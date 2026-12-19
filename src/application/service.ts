@@ -1398,6 +1398,18 @@ export class SubtractService {
   listSharedTasks(ctx: TrustedContext, raw: unknown) {
     return Ext.listSharedTasks(this.kit(), ctx, raw);
   }
+  proposeReplacement(ctx: TrustedContext, raw: unknown) {
+    return Ext.proposeReplacement(this.kit(), ctx, raw);
+  }
+  startReplacement(ctx: TrustedContext, raw: unknown) {
+    return Ext.startReplacement(this.kit(), ctx, raw);
+  }
+  recordReplacementObservation(ctx: TrustedContext, raw: unknown) {
+    return Ext.recordReplacementObservation(this.kit(), ctx, raw);
+  }
+  listReplacements(ctx: TrustedContext, raw: unknown) {
+    return Ext.listReplacements(this.kit(), ctx, raw);
+  }
   getMyWork(ctx: TrustedContext, raw: unknown) {
     return Ext.getMyWork(this.kit(), ctx, raw);
   }

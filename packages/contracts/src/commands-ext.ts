@@ -190,3 +190,33 @@ export const PreviewSourceInputSchema = z.object({
   dateFieldId: z.string().min(1).max(120).optional(),
   maxPages: z.number().int().min(1).max(10).default(4),
 });
+
+export const ReplacementCostSchema = z.object({
+  expectedChangesPerOccurrence: z.number().min(0).max(100).default(1),
+  minutesPerRecordedChange: z.number().min(0).max(240).default(3),
+  correctionMinutesPerOccurrence: z.number().min(0).max(240).default(0),
+  quietWeekMinutes: z.number().min(0).max(240).default(0),
+  quietWeekShare: z.number().min(0).max(1).default(0.25),
+});
+export const ProposeReplacementInputSchema = z.object({
+  reviewId: OpaqueIdSchema,
+  mode: EnvironmentModeSchema.default('LIVE'),
+  sampleActorId: OpaqueIdSchema.optional(),
+  scope: OpaqueIdSchema,
+  costs: ReplacementCostSchema.default({}),
+});
+export const StartReplacementInputSchema = Envelope.extend({ scope: OpaqueIdSchema });
+export const RecordReplacementObservationInputSchema = Envelope.extend({
+  scope: OpaqueIdSchema,
+  periodKey: z.string().min(1).max(40),
+  origin: z.enum(['AT_COMMITMENT', 'DURING_PREPARATION', 'MISSING']),
+  beforePreparation: z.boolean(),
+  preparationRan: z.boolean(),
+  /** Owner only: when the evidence qualifies, apply the new origin. */
+  confirmIfQualified: z.boolean().default(false),
+});
+export const ListReplacementsInputSchema = z.object({
+  reviewId: OpaqueIdSchema,
+  mode: EnvironmentModeSchema.default('LIVE'),
+  sampleActorId: OpaqueIdSchema.optional(),
+});
