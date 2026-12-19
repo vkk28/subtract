@@ -31,8 +31,13 @@ Source brief: `SUBTRACT_CODEGEIST_2026_IMPLEMENTATION.md`. Nothing here has been
 ### Manifest change needing approval
 A new scope, `read:jira-user`, resolves and searches people for setup. Adding a scope is a major-version change, so an installed site must approve it when the app is upgraded.
 
+### Deployment
+- `forge lint`: 0 errors, 0 warnings, 1 approval (`MAJOR_VERSION_RULE`, from the new `read:jira-user` scope).
+- Deployed version **3.0.0** to `development` with that approval acknowledged. Not deployed to production.
+- The site installation has **not** been upgraded yet: `forge install --upgrade` (Jira and Confluence) is still to be run and the new scope approved. Until then the site runs the earlier version.
+
 ### Unverified or pending (do not read as passing)
-- Deploy of this branch to a Forge development environment, and every live Jira/Confluence/Rovo/Automation check against it.
+- Every live Jira/Confluence/Rovo/Automation check against it.
 - The live results recorded below were observed on the earlier v2.21.0 build and have not been repeated on this code.
 - Authenticated `forge lint` on the new manifest.
 - Capture timing against a real Jira site. Measured locally only: a 151-issue capture takes about 16 ms against in-memory adapters, and the resulting review payload is about 714 KiB (`tests/regression/capture-budget.test.ts`, budgets 10 s and 1.5 MB). Real Jira latency is not measured; the payload size is a candidate to trim.
