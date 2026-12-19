@@ -990,6 +990,8 @@ export function buildCommercialBundle(opts: BuildCommercialOptions = {}): Commer
         sourceEvidenceAt: `${win.localDate}T12:30:00Z`,
         evidencePointer: isOverride ? `${scope.label} account log (permitted reference only)` : `${scope.label} check: no changes`,
         isFixtureDefault: !isOverride,
+        confirmation: 'GROUP_CONFIRMED',
+        reviewedSubjectIds: [],
       });
     }
   }
@@ -1127,17 +1129,28 @@ export function buildCommercialBundle(opts: BuildCommercialOptions = {}): Commer
     confluenceBindings: opts.includeSampleDiscovery
       ? [
           {
-            id: 'conf-bind-every-friday',
+            id: 'conf-bind-finance-month-end',
             pageId: 'brief-100',
             pageVersion: 7,
             pageTitle: 'Commercial Operations Operating Brief',
             spaceKey: 'OPS',
-            selectedText: 'every Friday',
-            contextBefore: 'Regional leads must submit all five detailed update packs ',
-            contextAfter: ' by 13:00 UTC.',
+            selectedText: 'at month end',
+            contextBefore: 'Finance receives all five detailed regional packs ',
+            contextAfter: ' for the close review.',
             occurrenceIndex: 0,
-            textFingerprint: 'sample-fp-every-friday-v7',
+            textFingerprint: 'sample-fp-finance-month-end-v7',
             requirementId: 'req-finance-pack-west',
+            requirementIds: regions.map((r) => `req-finance-pack-${r}`),
+            ownerActorId: SAMPLE_ACTORS.finance.actorId,
+            status: 'CONFIRMED',
+            schedule: { kind: 'CLOSE_ONLY', dates: [], exceptDates: [] },
+            confirmedBy: SAMPLE_ACTORS.finance.actorId,
+            confirmedAt: '2026-10-09T12:10:00Z',
+            agreementVersion: 1,
+            history: [
+              { at: '2026-10-09T12:05:00Z', actorId: SAMPLE_ACTORS.coordinator.actorId, action: 'BOUND', pageVersion: 7, note: 'Passage linked to the five Finance pack requirements.' },
+              { at: '2026-10-09T12:10:00Z', actorId: SAMPLE_ACTORS.finance.actorId, action: 'CONFIRMED', pageVersion: 7, note: 'Finance confirmed full packs are needed at month end only.' },
+            ],
             boundBy: SAMPLE_ACTORS.coordinator.actorId,
             boundAt: '2026-10-09T12:05:00Z',
             needsReconfirmation: false,
@@ -1148,6 +1161,7 @@ export function buildCommercialBundle(opts: BuildCommercialOptions = {}): Commer
     retentionDays: 90,
     allowWorkflowTransitions: false,
     scenarioKey: 'commercial',
+    concerns: [],
   };
 
   return { config, baseline, events, responses, periods, periodSpecs };

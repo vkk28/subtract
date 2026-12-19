@@ -33,12 +33,20 @@ describe('Rovo, MCP, and Automation contract tests', () => {
       handleRovoPriceRequest(h.deps, makeLiveCtx('inst-1', 'user-outsider'), { reviewId: 'live-r1', cadence: 'WEEKLY', startDate: '2026-11-06' }),
     ).rejects.toMatchObject({ code: 'ACCESS_REQUIRED' });
 
-    // Authorized coordinator gets exact G14 numbers: 490 -> 1240 (+750)
+    // Without a specific request (no bound passage), Rovo asks which request instead of selecting by category.
+    const ambiguous = await handleRovoPriceRequest(h.deps, makeLiveCtx('inst-1', 'user-coord'), { reviewId: 'live-r1', cadence: 'WEEKLY', startDate: '2026-11-06' });
+    expect(ambiguous.status).toBe('NEEDS_CLARIFICATION');
+    expect(ambiguous.baseTotalMinutes).toBeNull();
+
+    // Authorized coordinator gets exact G14 numbers for the five Finance pack requirements: 490 -> 1240 (+750)
+    const financeIds = ['north', 'south', 'east', 'west', 'central'].map((r) => `req-finance-pack-${r}`);
     const out = await handleRovoPriceRequest(h.deps, makeLiveCtx('inst-1', 'user-coord'), {
       reviewId: 'live-r1',
       cadence: 'WEEKLY',
       startDate: '2026-11-06',
+      requirementIds: financeIds,
     });
+    expect(out.status).toBe('OK');
     expect(out.baseTotalMinutes).toBe(490);
     expect(out.proposedTotalMinutes).toBe(1240);
     expect(out.deltaTotalMinutes).toBe(750);
@@ -51,6 +59,7 @@ describe('Rovo, MCP, and Automation contract tests', () => {
       reviewId: 'live-r1',
       cadence: 'MONTHLY_CLOSE',
       startDate: '2026-11-06',
+      requirementIds: financeIds,
     });
     expect(northOut.visibleAssumptions.some((a) => a.includes('private source reference withheld'))).toBe(true);
     expect(northOut.visibleAssumptions.join(' ')).not.toContain('account log');

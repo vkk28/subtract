@@ -1,274 +1,112 @@
-import { useEffect, useState } from 'react';
-import type { Cadence } from '@subtract/contracts';
-import type { ReviewViewPayload } from '../../../../src/application/service.js';
-import type { RovoPriceRequestOutput } from '../../../../src/application/rovo.js';
-import { callCommand, makeCmdId, openGlobalReview } from '../bridge.js';
-import { formatDelta, formatMinutesBoth } from '../utils/format.js';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { openGlobalReview } from '../bridge.js';
+import { useActions } from './actions.js';
 
-interface ContextMenuSurfaceProps {
-  view: ReviewViewPayload;
-  pageId: string;
-  selectedText: string;
-  onBackToGlobal?: () => void;
-  onRefresh: () => Promise<void>;
-  liveRoutines?: Array<{ reviewId: string; title: string }>;
-  onSelectRoutine?: (reviewId: string) => Promise<void>;
-  onViewUpdated?: (view: ReviewViewPayload) => void;
+const WordingPanel = lazy(() => import('./WordingPanel.js').then((m) => ({ default: m.WordingPanel })));
+
+interface Match {
+  occurrenceIndex: number;
+  before: string;
+  match: string;
+  after: string;
 }
-
-interface DiscoveredLink {
+interface Link {
   id: string;
   toTitle: string;
-  toType?: string;
-  ownerActorId?: string;
   ownerDisplayName?: string;
   status: string;
-  pageVersion?: number;
 }
 
-export function ContextMenuSurface({
-  view,
-  pageId,
-  selectedText,
-  onBackToGlobal,
-  onRefresh,
-  liveRoutines = [],
-  onSelectRoutine,
-  onViewUpdated,
-}: ContextMenuSurfaceProps) {
+/**
+ * Confluence: highlight a sentence and see what it costs. Pick the exact occurrence, link it to specific
+ * requirements, compare both schedules, and leave the confirmation to the accountable owner.
+ */
+export function ContextMenuSurface({ pageId, selectedText, routines, onPickRoutine, onBackToGlobal }: { pageId: string; selectedText: string; routines: Array<{ reviewId: string; title: string }>; onPickRoutine: (id: string) => void; onBackToGlobal?: () => void }) {
+  const { view, read, run, busy, isSample } = useActions();
+  const [matches, setMatches] = useState<Match[] | null>(null);
+  const [occ, setOcc] = useState(0);
+  const [pageInfo, setPageInfo] = useState<{ title: string; version: number } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [links, setLinks] = useState<Link[]>([]);
   const [graphMsg, setGraphMsg] = useState<string | null>(null);
-  const [graphBusy, setGraphBusy] = useState(false);
-  const [cadence, setCadence] = useState<Cadence>('WEEKLY');
-  const [occurrenceIndex, setOccurrenceIndex] = useState(0);
-  const [pricing, setPricing] = useState<RovoPriceRequestOutput | null>(null);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-  const [errMsg, setErrMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const isSample = view.environment === 'SAMPLE';
-  const pricingStartDate = isSample
-    ? '2026-11-06'
-    : view.periods[view.periods.length - 1]?.localDate ?? view.now.slice(0, 10);
-  const financeLink = view.config.discoveryLinks.find((l) => l.toType === 'CONFLUENCE_PAGE');
-  const pageLinks: DiscoveredLink[] = isSample ? [] : view.config.discoveryLinks.filter((l) => l.toType === 'CONFLUENCE_PAGE');
-
-  const handleDiscover = async () => {
-    setGraphBusy(true);
-    setGraphMsg(null);
-    const res = await callCommand<{ links: DiscoveredLink[]; partial: boolean; warnings: string[]; graphAvailable: boolean }>('discoverUses', {
-      reviewId: view.reviewId,
-      mode: 'LIVE',
-      briefPageId: pageId,
-    });
-    if (res.ok) {
-      const found = res.data.links.filter((l) => l.toType === 'CONFLUENCE_PAGE').length;
-      setGraphMsg(
-        `Teamwork Graph: ${found} linked page(s)${res.data.partial ? ' (partial)' : ''}.${res.data.warnings.length ? ` ${res.data.warnings.join(' ')}` : ''}`,
-      );
-      await onRefresh();
-    } else {
-      setGraphMsg(`${res.error.code}: ${res.error.message}`);
-    }
-    setGraphBusy(false);
-  };
-
-  const handleConfirmLink = async (linkId: string, decision: 'BINDING_WEEKLY' | 'BINDING_CLOSE_ONLY' | 'DISMISS') => {
-    setGraphBusy(true);
-    setGraphMsg(null);
-    const res = await callCommand<ReviewViewPayload>('confirmUse', {
-      commandId: makeCmdId('use'),
-      expectedRevision: view.revision,
-      reviewId: view.reviewId,
-      mode: 'LIVE',
-      discoveryLinkId: linkId,
-      decision,
-    });
-    if (res.ok) {
-      onViewUpdated?.(res.data);
-      setGraphMsg(`Owner decision saved: ${decision}.`);
-    } else {
-      setGraphMsg(`${res.error.code}: ${res.error.message}`);
-    }
-    setGraphBusy(false);
-  };
-  const existingBinding = view.config.confluenceBindings.find((b) => b.pageId === pageId);
-  const pageVersionLabel = existingBinding ? `v${existingBinding.pageVersion}` : isSample ? 'v7' : 'current version';
+  const bindingId: string | undefined = undefined;
+  const reviewId = view?.reviewId;
 
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      const res = await callCommand<RovoPriceRequestOutput>('rovoPriceRequest', {
-        reviewId: view.reviewId,
-        cadence,
-        startDate: pricingStartDate,
-        sampleActorId: isSample ? view.actorId : undefined,
-      });
-      if (active && res.ok) setPricing(res.data);
-    };
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [view.reviewId, view.actorId, cadence, pricingStartDate, isSample]);
+    if (!reviewId) return;
+    let live = true;
+    void (async () => {
+      const res = await read<{ pageTitle: string; pageVersion: number; matches: Match[] }>('findPassage', { pageId, selectedText });
+      if (!live) return;
+      if (res.ok) { setMatches(res.data.matches); setPageInfo({ title: res.data.pageTitle, version: res.data.pageVersion }); setErr(null); }
+      else setErr(res.error.message);
+    })();
+    return () => { live = false; };
+  }, [reviewId, pageId, selectedText]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleBind = async () => {
-    setBusy(true);
-    setErrMsg(null);
-    const res = await callCommand<{ binding: { id: string; pageVersion: number }; occurrenceCount: number }>('bindConfluenceSelection', {
-      commandId: makeCmdId('cbind'),
-      expectedRevision: view.revision,
-      reviewId: view.reviewId,
-      mode: view.environment,
-      pageId,
-      selectedText,
-      occurrenceIndex,
-      cadence,
-    });
-    if (res.ok) {
-      setSavedMsg(`Bound to page v${res.data.binding.pageVersion} (occurrence ${occurrenceIndex + 1} of ${res.data.occurrenceCount}).`);
-      await onRefresh();
-    } else {
-      setErrMsg(`${res.error.code}: ${res.error.message}`);
-    }
-    setBusy(false);
+  if (!view) {
+    return (
+      <main className="main-wrap main-wrap--narrow" id="main-content" data-testid="context-menu-surface">
+        <div className="card stack">
+          <div className="row"><img src="./subtract-logo.svg" alt="" width={20} height={20} aria-hidden="true" /><strong>Price this request</strong></div>
+          <div className="callout callout--info" data-testid="cm-empty">
+            <strong>No review you can open is linked to this page yet.</strong>
+            <div className="muted">Start a review of the report this sentence describes, or ask its coordinator to add you. Nothing is chosen for you.</div>
+          </div>
+          {routines.length > 0 ? <ul style={{ listStyle: 'none', padding: 0 }}>{routines.map((r) => <li key={r.reviewId}><button type="button" className="btn btn--sm" onClick={() => onPickRoutine(r.reviewId)}>{r.title}</button></li>)}</ul> : null}
+        </div>
+      </main>
+    );
+  }
+  const existing = view.config.confluenceBindings.find((b) => b.pageId === pageId && b.selectedText === selectedText && b.occurrenceIndex === occ && b.status !== 'DISMISSED');
+  const active = bindingId ?? existing?.id;
+  const bind = async () => {
+    setErr(null);
+    const r = await run('bindConfluenceSelection', { pageId, selectedText, occurrenceIndex: occ, contextBefore: matches?.[occ]?.before.slice(-80) ?? '', contextAfter: matches?.[occ]?.after.slice(0, 80) ?? '' }, 'The passage is saved. Link it to the requirements it governs next.');
+    if (!r.ok && !r.stale) setErr(r.error.message);
   };
-
+  const discover = async () => {
+    setGraphMsg(null);
+    const r = await read<{ links: Link[]; partial: boolean; warnings: string[]; graphAvailable: boolean }>('discoverUses', { briefPageId: pageId });
+    if (r.ok) {
+      setLinks(r.data.links);
+      setGraphMsg(!r.data.graphAvailable ? 'Teamwork Graph is not available here, so link requirements by hand. This does not mean there are no dependencies.' : r.data.partial ? `Partial result: ${r.data.warnings.join(' ')} Missing results are not evidence of no dependency.` : `${r.data.links.length} related source(s) found. Suggestions only; an owner confirms.`);
+    } else setGraphMsg(r.error.message);
+  };
   return (
     <main className="main-wrap main-wrap--narrow" id="main-content" data-testid="context-menu-surface">
-      <div className="card stack">
-        <div className="row row--between">
+      <div className="stack" style={{ gap: 12 }}>
+        <div className="card stack">
+          <div className="row row--between">
+            <div className="row"><img src="./subtract-logo.svg" alt="" width={20} height={20} aria-hidden="true" /><strong>Price this request</strong>{isSample ? <span className="sample-pill">Sample</span> : null}</div>
+            <button type="button" className="btn btn--sm btn--subtle" onClick={() => (onBackToGlobal ? onBackToGlobal() : void openGlobalReview(view.reviewId, 'decisions'))}>Open review</button>
+          </div>
+          {routines.length > 1 ? (
+            <div className="field"><label htmlFor="cm-routine">Review</label>
+              <select id="cm-routine" className="select" value={view.reviewId} onChange={(e) => onPickRoutine(e.target.value)}>{routines.map((r) => <option key={r.reviewId} value={r.reviewId}>{r.title}</option>)}</select></div>
+          ) : <div className="muted">Review: {view.config.title}</div>}
+          <fieldset style={{ border: 0, padding: 0 }}>
+            <legend><strong>“{selectedText}”</strong> on {pageInfo ? `${pageInfo.title} (version ${pageInfo.version})` : 'this page'}</legend>
+            {matches === null && !err ? <p className="muted" role="status">Finding the passage…</p> : null}
+            {matches && matches.length === 0 ? <div className="callout callout--warn">That text is not on the current published version. Refresh the page and select it again.</div> : null}
+            {matches?.map((m) => (
+              <label key={m.occurrenceIndex} className="row" style={{ gap: 8, alignItems: 'flex-start', padding: '4px 0' }}>
+                <input type="radio" name="occurrence" checked={occ === m.occurrenceIndex} onChange={() => setOcc(m.occurrenceIndex)} />
+                <span>Match {m.occurrenceIndex + 1}: <span className="muted">…{m.before}</span><mark>{m.match}</mark><span className="muted">{m.after}…</span></span>
+              </label>
+            ))}
+          </fieldset>
+          {err ? <div className="callout callout--danger" role="alert">{err}</div> : null}
           <div className="row">
-            <img src="./icon.svg" alt="" width={20} height={20} aria-hidden="true" />
-            <strong style={{ fontSize: 14 }}>Price this request</strong>
-            {view.environment === 'SAMPLE' ? <span className="sample-pill">Sample</span> : null}
+            {!existing ? <button type="button" className="btn btn--primary btn--sm" disabled={busy || !matches?.length} onClick={() => void bind()} data-testid="cm-bind-btn">Use this passage</button> : <span className="lozenge lozenge--success">Saved · {existing.status === 'UNBOUND' ? 'not linked to requirements yet' : existing.status.toLowerCase().replace('_', ' ')}</span>}
+            {!isSample ? <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void discover()}>Find related work</button> : null}
           </div>
-          {onBackToGlobal ? (
-            <button type="button" className="btn btn--sm btn--subtle" onClick={onBackToGlobal}>
-              Full app
-            </button>
-          ) : null}
+          {graphMsg ? <div className="callout callout--info" role="status">{graphMsg}</div> : null}
+          {links.length > 0 ? <ul>{links.map((l) => <li key={l.id}>{l.toTitle} — {l.status.toLowerCase().replace(/_/g, ' ')}{l.ownerDisplayName ? `, owner ${l.ownerDisplayName}` : ', owner unknown'}</li>)}</ul> : null}
         </div>
-
-        {!isSample && liveRoutines.length > 1 && onSelectRoutine ? (
-          <div className="field">
-            <label htmlFor="cm-routine">Live routine to price</label>
-            <select id="cm-routine" className="select" value={view.reviewId} onChange={(e) => void onSelectRoutine(e.target.value)}>
-              {liveRoutines.map((r) => (
-                <option key={r.reviewId} value={r.reviewId}>
-                  {r.title}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : !isSample ? (
-          <div className="muted">Routine: {view.config.title}</div>
-        ) : null}
-
-        <div className="callout callout--info">
-          <div className="muted">Selected phrase (page {pageId}, {pageVersionLabel}):</div>
-          <strong style={{ fontSize: 15 }}>“{selectedText}”</strong>
-        </div>
-
-        <div className="field">
-          <label htmlFor="cm-occ">If phrase appears multiple times, choose occurrence</label>
-          <select id="cm-occ" className="select" value={occurrenceIndex} onChange={(e) => setOccurrenceIndex(Number(e.target.value))}>
-            {isSample ? (
-              <>
-                <option value={0}>Occurrence 1 — “…submit all five detailed update packs every Friday by 13:00 UTC.”</option>
-                <option value={1}>Occurrence 2 — “…shares a single reviewed list … every Friday afternoon.”</option>
-              </>
-            ) : (
-              <>
-                <option value={0}>Occurrence 1 (first match on page)</option>
-                <option value={1}>Occurrence 2 (second match on page)</option>
-                <option value={2}>Occurrence 3 (third match on page)</option>
-              </>
-            )}
-          </select>
-        </div>
-
-        <div className="field">
-          <label htmlFor="cm-cadence">Cadence to price (4 Fridays from {pricingStartDate})</label>
-          <select id="cm-cadence" className="select" value={cadence} onChange={(e) => setCadence(e.target.value as Cadence)}>
-            <option value="WEEKLY">Every Friday (weekly full detail)</option>
-            <option value="MONTHLY_CLOSE">Monthly close only (recommended)</option>
-          </select>
-        </div>
-
-        {pricing ? (
-          <div className="kpi" data-testid="cm-pricing-kpi">
-            <div className="kpi__label">4-Friday total ({cadence})</div>
-            <div className="kpi__value num">{formatMinutesBoth(pricing.proposedTotalMinutes)}</div>
-            <div className="kpi__meta">
-              Current close-aware baseline: {formatMinutesBoth(pricing.baseTotalMinutes)} • Delta:{' '}
-              <strong>{formatDelta(pricing.deltaTotalMinutes)}</strong>
-            </div>
-          </div>
-        ) : null}
-
-        {!isSample ? (
-          <div className="stack" data-testid="cm-graph">
-            <div className="row">
-              <button type="button" className="btn btn--sm" onClick={() => void handleDiscover()} disabled={graphBusy}>
-                {graphBusy ? 'Checking…' : 'Find linked pages (Teamwork Graph)'}
-              </button>
-            </div>
-            {graphMsg ? <div className="muted" role="status">{graphMsg}</div> : null}
-            {pageLinks.map((l) => {
-              const isOwner = l.ownerActorId === view.actorId;
-              return (
-                <div key={l.id} className="callout callout--warn">
-                  <div>
-                    <strong>{l.toTitle}</strong> • Owner: <strong>{l.ownerDisplayName ?? l.ownerActorId ?? 'unknown'}</strong> • Status: {l.status}
-                  </div>
-                  {l.status === 'SUGGESTED' ? (
-                    isOwner ? (
-                      <div className="row section-gap">
-                        <button type="button" className="btn btn--sm" onClick={() => void handleConfirmLink(l.id, 'BINDING_CLOSE_ONLY')} disabled={graphBusy}>
-                          Owner: needed at close only
-                        </button>
-                        <button type="button" className="btn btn--sm" onClick={() => void handleConfirmLink(l.id, 'BINDING_WEEKLY')} disabled={graphBusy}>
-                          Owner: needed every Friday
-                        </button>
-                        <button type="button" className="btn btn--sm" onClick={() => void handleConfirmLink(l.id, 'DISMISS')} disabled={graphBusy}>
-                          Owner: not a dependency
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="muted">Only the page owner can confirm this dependency.</div>
-                    )
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {financeLink && isSample ? (
-          <div className="callout callout--warn">
-            <strong>Teamwork Graph linked checklist:</strong> {financeLink.toTitle} (v{financeLink.pageVersion ?? 1}) • Owner:{' '}
-            <strong>{financeLink.ownerDisplayName ?? financeLink.ownerActorId}</strong>. Only the owner can confirm the binding cadence.
-          </div>
-        ) : null}
-
-        {errMsg ? <div className="callout callout--danger">{errMsg}</div> : null}
-        {savedMsg ? <div className="callout callout--success">{savedMsg}</div> : null}
-
-        <div className="row">
-          <button type="button" className="btn btn--primary btn--sm" onClick={handleBind} disabled={busy}>
-            Save wording reference
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={() => {
-              if (onBackToGlobal) onBackToGlobal();
-              else void openGlobalReview(view.reviewId, 'repair');
-            }}
-          >
-            Open details in SUBTRACT
-          </button>
-        </div>
+        <Suspense fallback={<p className="muted" role="status">Loading…</p>}>
+          <WordingPanel key={active ?? 'none'} bindingId={active} defaultStart={isSample ? '2026-11-06' : undefined} />
+        </Suspense>
       </div>
     </main>
   );

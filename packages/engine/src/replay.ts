@@ -189,6 +189,8 @@ function validateReply(params: {
   authorizedBackups: ReadonlySet<string>;
   subjects: PlanningModel['subjects'];
   recoveryGateIso?: string;
+  /** Observable times (ms) of edits in this scope during the window, for reconfirmation checks. */
+  scopeEventTimes?: number[];
 }): { valid: boolean; acceptedSubjectIds: string[]; issue?: ReplyIssue } {
   const { response, period, scope, expectedRespondent, authorizedBackups, subjects } = params;
   if (!response) {
@@ -280,6 +282,48 @@ function validateReply(params: {
         },
       };
     }
+  }
+  if (response.confirmation === 'ITEM_DRAFT') {
+    return {
+      valid: false,
+      acceptedSubjectIds: [],
+      issue: {
+        periodKey: period.key,
+        scope,
+        code: 'DRAFT_ONLY',
+        message: `Only item-level answers exist for ${scope} (${period.key}); the owner has not confirmed the whole list yet.`,
+        expectedRespondent: response.expectedRespondent,
+        submittedBy: response.submittedBy,
+      },
+    };
+  }
+  // No client can certify observations after the moment it answered: coverage ends at submission.
+  const effectiveCoverage =
+    response.coveredThrough && response.submittedAt
+      ? Math.min(Date.parse(response.coveredThrough), Date.parse(response.submittedAt))
+      : response.coveredThrough
+        ? Date.parse(response.coveredThrough)
+        : response.submittedAt
+          ? Date.parse(response.submittedAt)
+          : NaN;
+  const submittedEarly = Boolean(response.submittedAt) && Date.parse(response.submittedAt!) < Date.parse(period.cutoff);
+  if (submittedEarly && Number.isFinite(effectiveCoverage) && effectiveCoverage < Date.parse(period.cutoff)) {
+    const laterEdits = (params.scopeEventTimes ?? []).filter((t) => t > effectiveCoverage && t <= Date.parse(period.cutoff));
+    return {
+      valid: false,
+      acceptedSubjectIds: [],
+      issue: {
+        periodKey: period.key,
+        scope,
+        code: laterEdits.length > 0 ? 'RECONFIRM_AFTER_EDIT' : 'PROVISIONAL_REPLY',
+        message:
+          laterEdits.length > 0
+            ? `Reply for ${scope} covers only until ${new Date(effectiveCoverage).toISOString()}; ${laterEdits.length} relevant edit(s) arrived before cutoff ${period.cutoff}. Ask the owner to reconfirm.`
+            : `Reply for ${scope} is provisional: it covers only until ${new Date(effectiveCoverage).toISOString()}, before cutoff ${period.cutoff}. Reconfirm after cutoff.`,
+        expectedRespondent: response.expectedRespondent,
+        submittedBy: response.submittedBy,
+      },
+    };
   }
   if (response.coveredThrough && Date.parse(response.coveredThrough) < Date.parse(period.cutoff)) {
     return {
@@ -557,6 +601,7 @@ export function replay(
       isClose: evalIsClose,
       assumeAllIndependent: activeModel.hypothetical,
       allowUnconfirmedRoutes: activeModel.allowUnconfirmedRoutes,
+      localDate: period.localDate,
     });
 
     // Validate replies for scopes where the chosen witness route requires a targeted reply.
@@ -572,38 +617,54 @@ export function replay(
     }
 
     const replyIssues: ReplyIssue[] = [];
+    // Validated replies keyed by scope and obligation ('*' = a reply not tied to one obligation).
     const validatedRepliesByScope = new Map<string, { responseId: string; subjectIds: Set<string>; valid: boolean }>();
+    const replyObligations = activeModel.obligations.filter(
+      (o) => o.acceptsTargetedReply && (!o.closeOnly || evalIsClose) && o.includeInListComparison,
+    );
 
     for (const scope of usableReplyScopes) {
-      const candidates = responseByKey.get(`${period.key}\u0000${scope}`) ?? [];
+      const all = responseByKey.get(`${period.key}\u0000${scope}`) ?? [];
       const scopeDef = activeModel.scopes.find((s) => s.id === scope);
-      const expectedResp = candidates[0]?.expectedRespondent ?? scopeDef?.ownerId;
+      const expectedResp = all[0]?.expectedRespondent ?? scopeDef?.ownerId;
       const backups = new Set<string>();
       for (const p of activeModel.participants.values()) {
         if (p.roles.includes('BACKUP') || (expectedResp && p.isBackupFor.includes(expectedResp))) {
           backups.add(p.actorId);
         }
       }
-      const chosenResp = candidates[candidates.length - 1];
-      const check = validateReply({
-        response: chosenResp,
-        period,
-        scope,
-        expectedRespondent: expectedResp,
-        authorizedBackups: backups,
-        subjects: activeModel.subjects,
-      });
-      if (!check.valid && check.issue && (requiredReplyScopes.has(scope) || chosenResp !== undefined)) {
-        replyIssues.push(check.issue);
-      }
-      if (check.valid && chosenResp) {
-        validatedRepliesByScope.set(scope, {
-          responseId: chosenResp.id,
-          subjectIds: new Set(check.acceptedSubjectIds),
-          valid: true,
+      const scopeEventTimes = windowEvents
+        .filter((e) => activeModel.subjects.get(e.subjectId)?.scope === scope)
+        .map((e) => Date.parse(e.observableAt));
+      const obIds = replyObligations.length > 0 ? replyObligations.map((o) => o.id) : ['*'];
+      for (const obId of obIds) {
+        const candidates = all.filter((r) => !r.obligationId || r.obligationId === obId || obId === '*');
+        // Latest whole-group confirmation wins; item drafts never complete the group.
+        const confirmed = candidates.filter((r) => r.confirmation !== 'ITEM_DRAFT');
+        const chosenResp = confirmed[confirmed.length - 1] ?? candidates[candidates.length - 1];
+        const check = validateReply({
+          response: chosenResp,
+          period,
+          scope,
+          expectedRespondent: expectedResp,
+          authorizedBackups: backups,
+          subjects: activeModel.subjects,
+          scopeEventTimes,
         });
+        if (!check.valid && check.issue && (requiredReplyScopes.has(scope) || chosenResp !== undefined)) {
+          replyIssues.push(obIds.length > 1 ? { ...check.issue, message: `${check.issue.message} (${obId})` } : check.issue);
+        }
+        if (check.valid && chosenResp) {
+          validatedRepliesByScope.set(`${scope}\u0000${obId}`, {
+            responseId: chosenResp.id,
+            subjectIds: new Set(check.acceptedSubjectIds),
+            valid: true,
+          });
+        }
       }
     }
+    const replyFor = (scope: string, obId: string) =>
+      validatedRepliesByScope.get(`${scope}\u0000${obId}`) ?? validatedRepliesByScope.get(`${scope}\u0000*`);
 
     // Build predicted sets per obligation.
     const predictedByObligation: Record<string, string[]> = {};
@@ -675,7 +736,7 @@ export function replay(
 
           // 2. Targeted local reply (only if retained check/full route for this scope AND valid reply).
           if (ob.acceptsTargetedReply) {
-            const replyInfo = validatedRepliesByScope.get(subj.scope);
+            const replyInfo = replyFor(subj.scope, ob.id);
             if (replyInfo?.valid && replyInfo.subjectIds.has(subjectId)) {
               matched.add(subjectId);
               traces.push({
@@ -693,7 +754,7 @@ export function replay(
         } else if (ob.kind === 'UNCONFIRMED_FACT') {
           const target = normalizeValue(ob.targetValue, ob.valueType);
           const isConfirmedByState = cell?.known === true && cell.value === target;
-          const replyInfo = ob.acceptsTargetedReply ? validatedRepliesByScope.get(subj.scope) : undefined;
+          const replyInfo = ob.acceptsTargetedReply ? replyFor(subj.scope, ob.id) : undefined;
           // For UNCONFIRMED_FACT, if a subject has a retained confirmation route (e.g. reply/delivery confirmation)
           // and is NOT listed as unconfirmed in a valid reply, wait: if reply lists confirmed subjects vs unconfirmed:
           // We standardize: in UNCONFIRMED_FACT, a subject is confirmed iff its state equals targetValue OR a valid

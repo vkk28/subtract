@@ -1,5 +1,7 @@
 # SUBTRACT — Privacy, Security & Data Handling
 
+> Branch note: the `read:jira-user` scope reads display names and account IDs of people chosen during setup. These are stored only as participant records for that review and are removed with it when it is purged. Retention: archive keeps history, purge deletes it and leaves a tombstone, and purge is blocked while a cycle is in force.
+
 ---
 
 ## 1. Access Control & Identity

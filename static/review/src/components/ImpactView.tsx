@@ -1,283 +1,169 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Role } from '@subtract/contracts';
-import type { ReviewViewPayload } from '../../../../src/application/service.js';
+import type { BreakEvenResult } from '@subtract/engine';
 import { actorShortName, formatDelta, formatIsoShort, formatMinutes } from '../utils/format.js';
+import { useActions } from './actions.js';
 
-interface ImpactViewProps {
-  view: ReviewViewPayload;
-  onRecordEffort: (input: {
-    cycleKey: string;
-    sourceKey: string;
-    role: Role;
-    phase: 'SETUP' | 'PARALLEL' | 'RECURRING' | 'RECOVERY' | 'CORRECTION' | 'COORDINATION' | 'MAINTENANCE';
-    category: 'ESTIMATED' | 'MODELED' | 'OBSERVED';
-    minutes: number;
-    evidenceQuality: 'VERIFIED_WORKLOG' | 'SELF_REPORTED' | 'ESTIMATE' | 'UNCONFIRMED';
-    note: string;
-  }) => Promise<void>;
-  onGoToTrial: () => void;
-  busy: boolean;
+type Phase = 'SETUP' | 'PARALLEL' | 'RECURRING' | 'RECOVERY' | 'CORRECTION' | 'COORDINATION' | 'MAINTENANCE';
+
+function BreakEvenChart({ be }: { be: BreakEvenResult }) {
+  const w = 560;
+  const h = 200;
+  const pad = 36;
+  const max = Math.max(1, ...be.points.flatMap((p) => [p.targetedCumulative, p.alternativeCumulative, p.originalCumulative]));
+  const x = (i: number) => pad + (be.points.length <= 1 ? 0 : (i * (w - pad * 2)) / (be.points.length - 1));
+  const y = (v: number) => h - pad - (v / max) * (h - pad * 2);
+  const line = (key: 'targetedCumulative' | 'alternativeCumulative' | 'originalCumulative') => be.points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).join(' ');
+  return (
+    <svg className="chart-svg" viewBox={`0 0 ${w} ${h}`} role="img" aria-label="Cumulative staff-minutes by occurrence for the original work, the strongest manual alternative and the targeted plan. The table below has the same numbers." style={{ width: '100%', maxWidth: w }}>
+      <line x1={pad} y1={h - pad} x2={w - pad} y2={h - pad} stroke="currentColor" opacity="0.3" />
+      <path d={line('originalCumulative')} fill="none" stroke="#8590a2" strokeWidth="2" strokeDasharray="4 3" />
+      <path d={line('alternativeCumulative')} fill="none" stroke="#b38600" strokeWidth="2" />
+      <path d={line('targetedCumulative')} fill="none" stroke="#0c66e4" strokeWidth="2.5" />
+      <text x={pad} y={14}>Targeted (blue) · manual alternative (amber) · original (dashed)</text>
+      <text x={pad} y={h - 10}>{be.points[0]?.label}</text>
+      <text x={w - pad} y={h - 10} textAnchor="end">{be.points.at(-1)?.label}</text>
+      <text x={4} y={y(max) + 4}>{max}</text>
+    </svg>
+  );
 }
 
-export function ImpactView({ view, onRecordEffort, onGoToTrial, busy }: ImpactViewProps) {
-  const { impact, effortEntries, auditEvents, cycleHistory, chosenComparison, calendarPricing, config } = view;
-  const defaultCycle = view.trial?.cycleKey ?? view.periods[view.periods.length - 1]?.localDate ?? view.now.slice(0, 10);
-
-  const [phase, setPhase] = useState<'SETUP' | 'PARALLEL' | 'RECURRING' | 'RECOVERY' | 'CORRECTION' | 'COORDINATION' | 'MAINTENANCE'>('RECURRING');
+export function ImpactView() {
+  const { view, run, read, busy, isSample } = useActions();
+  const [phase, setPhase] = useState<Phase>('RECURRING');
   const [category, setCategory] = useState<'OBSERVED' | 'ESTIMATED' | 'MODELED'>('OBSERVED');
-  const [minutes, setMinutes] = useState('45');
-  const [quality, setQuality] = useState<'SELF_REPORTED' | 'VERIFIED_WORKLOG' | 'ESTIMATE' | 'UNCONFIRMED'>('SELF_REPORTED');
+  const [minutes, setMinutes] = useState('');
   const [note, setNote] = useState('');
+  const [formErr, setFormErr] = useState<string | null>(null);
+  const [be, setBe] = useState<{ breakEven: BreakEvenResult; manualAlternativeSource: string } | null>(null);
+  const [setup, setSetup] = useState(0);
+  const [validation, setValidation] = useState(0);
+  const [overhead, setOverhead] = useState(0);
+  const [missPct, setMissPct] = useState(0);
+  const seq = useRef(0);
+  const reviewId = view?.reviewId;
+  const startDate = view?.periods[view.periods.length - 1]?.localDate;
 
-  const handleAdd = async (e: React.FormEvent) => {
+  useEffect(() => {
+    if (!view || !startDate) return;
+    const mine = ++seq.current;
+    void (async () => {
+      const res = await read<{ breakEven: BreakEvenResult; manualAlternativeSource: string }>('getBreakEven', { startDate: isSample ? '2026-11-06' : startDate, count: 4, oneTimeSetupMinutes: setup, oneTimeValidationMinutes: validation, recurringOverheadMinutes: overhead, missedCheckProbabilityPercent: missPct });
+      if (mine === seq.current && res.ok) setBe(res.data);
+    })();
+  }, [reviewId, setup, validation, overhead, missPct]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!view) return null;
+  const { impact, effortEntries, cycleHistory, auditEvents, config } = view;
+  const cycleKey = view.trial?.cycleKey ?? view.periods[view.periods.length - 1]?.localDate ?? view.now.slice(0, 10);
+  const add = async (e: React.FormEvent) => {
     e.preventDefault();
-    const minVal = Math.max(0, Number(minutes) || 0);
-    await onRecordEffort({
-      cycleKey: defaultCycle,
-      sourceKey: `ui:${view.actorId}:${Date.now()}`,
-      role: (view.actorRoles[0] as Role | undefined) ?? 'COORDINATOR',
-      phase,
-      category,
-      minutes: minVal,
-      evidenceQuality: quality,
-      note,
-    });
-    setNote('');
+    setFormErr(null);
+    if (minutes.trim() === '' || !Number.isFinite(Number(minutes)) || Number(minutes) < 0) {
+      setFormErr('Enter the minutes, including 0 if nothing was spent.');
+      return;
+    }
+    const r = await run('recordEffort', { cycleKey, sourceKey: `ui:${view.actorId}:${Date.now()}`, role: (view.actorRoles[0] as Role | undefined) ?? 'COORDINATOR', phase, category, minutes: Math.round(Number(minutes)), evidenceQuality: 'SELF_REPORTED', note }, 'Effort recorded.');
+    if (r.ok) {
+      setMinutes('');
+      setNote('');
+    } else if (!r.stale) setFormErr(r.error.message);
   };
-
-  const origCalendar = calendarPricing.strategies.find((s) => s.strategyId === 'original')?.totalMinutes ?? 0;
-  const manualCalendar = calendarPricing.strategies.find((s) => s.strategyId === 'checks-everywhere')?.totalMinutes ?? 0;
-  const targetedCalendar = calendarPricing.proposedTotalMinutes ?? 0;
+  const basis = impact.valueBasis === 'OBSERVED' ? 'Observed' : 'Modeled';
 
   return (
     <div className="stack" style={{ gap: 16 }}>
-      <section className="card">
-        <div className="card__header">
-          <div>
-            <h1 className="card__title">Impact review &amp; evidence ledger</h1>
-            <p className="card__subtitle">
-              Estimates, replay results, and observed outcomes are kept strictly separate. Negative savings are displayed honestly; verified savings are withheld when evidence is incomplete.
-            </p>
-          </div>
-          <button type="button" className="btn" onClick={onGoToTrial}>
-            Back to trial
-          </button>
+      <section className="card" aria-labelledby="res-h">
+        <h2 id="res-h" className="card__title">Results</h2>
+        <p className="card__subtitle">Modeled forecasts and observed outcomes are kept apart. Savings are shown as verified only when every check below passes.</p>
+        <div className="grid-4 section-gap">
+          <div className="kpi"><div className="kpi__label">Today’s work (modeled)</div><div className="kpi__value num">{formatMinutes(impact.originalCostMinutes)}</div></div>
+          <div className="kpi"><div className="kpi__label">Observed trial effort</div><div className="kpi__value num" data-testid="observed-trial">{impact.observedTrialCostMinutes === null ? 'Not recorded' : formatMinutes(impact.observedTrialCostMinutes)}</div><div className="kpi__meta">{basis} basis</div></div>
+          <div className="kpi"><div className="kpi__label">Verified time returned</div><div className="kpi__value num" data-testid="verified-net">{impact.verifiedNetTimeReturnedMinutes === null ? 'Withheld' : formatDelta(impact.verifiedNetTimeReturnedMinutes)}</div></div>
+          <div className="kpi"><div className="kpi__label">Required actions found</div><div className="kpi__value num">{impact.requiredActionsFoundDisplay}</div><div className="kpi__meta">Missed: {impact.missedRequiredCases === null ? 'unknown' : impact.missedRequiredCases.length} · unnecessary: {impact.unnecessaryEscalations === null ? 'unknown' : impact.unnecessaryEscalations.length}</div></div>
         </div>
-
-        <div className="callout callout--info section-gap">
-          <strong>No silent renewal:</strong> Completing a trial ends authority for that cycle only. To continue next cycle, open a new approval.
-        </div>
-
-        {impact.verifiedSavingsWithheld ? (
-          <div className="callout callout--warn section-gap" data-testid="savings-withheld-banner">
-            <strong>Verified savings withheld:</strong>
-            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-              {impact.withheldReasons.map((r, i) => (
-                <li key={i}>{r}</li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-
         <div className="grid-3 section-gap">
-          <div className="card" style={{ background: 'var(--sub-bg-sunken)' }}>
-            <span className="lozenge">1. Modeled estimates</span>
-            <h2 className="card__title" style={{ fontSize: 15, marginTop: 8 }}>4-period calendar comparison</h2>
-            <p className="muted">Original: <strong className="num">{formatMinutes(origCalendar)}</strong></p>
-            <p className="muted">Best manual (checks + close): <strong className="num">{formatMinutes(manualCalendar)}</strong></p>
-            <p className="muted">Targeted plan: <strong className="num">{formatMinutes(targetedCalendar)}</strong></p>
-            <p style={{ margin: '6px 0 0', fontSize: 13 }}>
-              Modeled gross diff: <strong className="num">{formatDelta(origCalendar - targetedCalendar)}</strong><br />
-              Modeled vs manual: <strong className="num">{formatDelta(manualCalendar - targetedCalendar)}</strong>
-            </p>
-          </div>
-
-          <div className="card" style={{ background: 'var(--sub-bg-sunken)' }}>
-            <span className="lozenge lozenge--brand">2. Replay results</span>
-            <h2 className="card__title" style={{ fontSize: 15, marginTop: 8 }}>Historical validation</h2>
-            <p className="muted">
-              List matches:{' '}
-              <strong className="num">
-                {chosenComparison ? `${chosenComparison.matchingListPeriods}/${chosenComparison.totalPeriods}` : 'Unscored'}
-              </strong>
-            </p>
-            <p className="muted">
-              Missed required cases: <strong className="num">{impact.missedRequiredCases.length}</strong>
-              {impact.hasReleaseBlocker ? <span className="lozenge lozenge--danger" style={{ marginLeft: 6 }}>Release blocker</span> : null}
-            </p>
-            <p className="muted">Unnecessary escalations: <strong className="num">{impact.unnecessaryEscalations.length}</strong></p>
-          </div>
-
-          <div className="card" style={{ background: 'var(--sub-bg-sunken)' }}>
-            <span className="lozenge lozenge--success">3. Observed outcomes</span>
-            <h2 className="card__title" style={{ fontSize: 15, marginTop: 8 }}>Trial ledger &amp; follow-ups</h2>
-            <p className="muted">All observed trial cost: <strong className="num">{formatMinutes(impact.allTrialCostMinutes)}</strong></p>
-            <p className="muted">
-              Net time returned (raw): <strong className="num">{formatDelta(impact.rawNetTimeReturnedMinutes)}</strong>
-            </p>
-            <p className="muted">
-              Verified net returned:{' '}
-              <strong className="num">
-                {impact.verifiedNetTimeReturnedMinutes !== null ? formatDelta(impact.verifiedNetTimeReturnedMinutes) : 'Withheld'}
-              </strong>
-            </p>
-            <p className="muted">
-              On-time ack: <strong className="num">{impact.onTimeAcknowledgmentDisplay}</strong>
-            </p>
-            <p className="muted">
-              Assigned: {impact.assignedCount}/{impact.expectedCount} • Contact confirmed: {impact.contactedCount}/{impact.expectedCount}
-            </p>
-          </div>
+          <div className="kpi"><div className="kpi__label">Follow-ups assigned</div><div className="kpi__value num">{impact.assignedCount}/{impact.expectedCount ?? '?'}</div></div>
+          <div className="kpi"><div className="kpi__label">Acknowledged on time</div><div className="kpi__value num">{impact.onTimeAcknowledgmentDisplay}</div></div>
+          <div className="kpi"><div className="kpi__label">Customer contact confirmed by a person</div><div className="kpi__value num">{impact.contactedCount}/{impact.expectedCount ?? '?'}</div></div>
         </div>
+        {impact.verifiedSavingsWithheld ? (
+          <div className="callout callout--warn section-gap" data-testid="withheld">
+            <strong>Verified savings are withheld because:</strong>
+            <ul>{impact.withheldReasons.map((r, i) => <li key={r}>{r}<span className="muted"> — {impact.resolutionSteps[i]}</span></li>)}</ul>
+          </div>
+        ) : <div className="callout callout--success section-gap">All checks pass: matched baseline and trial costs, an independently scored complete reference and confirmed entries.</div>}
+        {impact.hasReleaseBlocker ? <div className="callout callout--danger" role="alert">A required case was missed. The affected plan is blocked until it is repaired and freshly validated.</div> : null}
       </section>
 
-      <section className="card">
-        <h2 className="card__title">Record effort entry</h2>
-        <p className="card__subtitle">
-          Include setup, parallel validation, recurring work, coordination, corrections, and recovery time. Imported worklogs are deduplicated by source key.
-        </p>
-        <form onSubmit={handleAdd} className="grid-4 section-gap" style={{ alignItems: 'end' }}>
-          <div className="field">
-            <label htmlFor="eff-phase">Phase</label>
-            <select id="eff-phase" className="select" value={phase} onChange={(e) => setPhase(e.target.value as typeof phase)}>
-              <option value="SETUP">Setup</option>
-              <option value="PARALLEL">Parallel validation</option>
-              <option value="RECURRING">Recurring</option>
-              <option value="RECOVERY">Recovery</option>
-              <option value="CORRECTION">Correction</option>
-              <option value="COORDINATION">Coordination</option>
-              <option value="MAINTENANCE">Maintenance</option>
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="eff-cat">Category</label>
-            <select id="eff-cat" className="select" value={category} onChange={(e) => setCategory(e.target.value as typeof category)}>
-              <option value="OBSERVED">Observed</option>
-              <option value="ESTIMATED">Estimated</option>
-              <option value="MODELED">Modeled</option>
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="eff-min">Minutes</label>
-            <input id="eff-min" type="number" min={0} max={10000} className="input num" value={minutes} onChange={(e) => setMinutes(e.target.value)} required />
-          </div>
-          <div className="field">
-            <label htmlFor="eff-qual">Evidence quality</label>
-            <select id="eff-qual" className="select" value={quality} onChange={(e) => setQuality(e.target.value as typeof quality)}>
-              <option value="SELF_REPORTED">Self-reported</option>
-              <option value="VERIFIED_WORKLOG">Verified worklog</option>
-              <option value="ESTIMATE">Estimate</option>
-              <option value="UNCONFIRMED">Unconfirmed</option>
-            </select>
-          </div>
-          <div className="field" style={{ gridColumn: '1 / -2' }}>
-            <label htmlFor="eff-note">Note (optional)</label>
-            <input id="eff-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Coordinator ran history review" />
-          </div>
-          <button type="submit" className="btn btn--primary" disabled={busy} data-testid="add-effort-btn">
-            Add entry
-          </button>
-        </form>
-
-        {effortEntries.length > 0 ? (
-          <div className="table-wrap section-gap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Cycle</th>
-                  <th>Person</th>
-                  <th>Phase</th>
-                  <th>Category</th>
-                  <th>Minutes</th>
-                  <th>Quality</th>
-                  <th>Note</th>
-                </tr>
-              </thead>
-              <tbody>
-                {effortEntries.map((e) => (
-                  <tr key={e.id}>
-                    <td className="num">{e.cycleKey}</td>
-                    <td>{actorShortName(config.participants, e.actorId).split(' (')[0]}</td>
-                    <td>{e.phase}</td>
-                    <td><span className="lozenge">{e.category}</span></td>
-                    <td className="num">{e.minutes}</td>
-                    <td><span className="muted">{e.evidenceQuality}</span></td>
-                    <td>{e.note || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
+      <section className="card" aria-labelledby="be-h" data-testid="break-even">
+        <h2 id="be-h" className="card__title">Is it worth it? Break-even</h2>
+        <p className="card__subtitle">A forecast, not an observed payback. {be?.manualAlternativeSource ?? ''}</p>
+        <div className="grid-4 section-gap">
+          <div className="field"><label htmlFor="be-s">One-time setup (min)</label><input id="be-s" type="number" min={0} className="input num" value={setup} onChange={(e) => setSetup(Math.max(0, Number(e.target.value) || 0))} /></div>
+          <div className="field"><label htmlFor="be-v">One-time validation (min)</label><input id="be-v" type="number" min={0} className="input num" value={validation} onChange={(e) => setValidation(Math.max(0, Number(e.target.value) || 0))} /></div>
+          <div className="field"><label htmlFor="be-o">Overhead each occurrence (min)</label><input id="be-o" type="number" min={0} className="input num" value={overhead} onChange={(e) => setOverhead(Math.max(0, Number(e.target.value) || 0))} /></div>
+          <div className="field"><label htmlFor="be-m">Chance a check is missed (%)</label><input id="be-m" type="range" min={0} max={100} value={missPct} onChange={(e) => setMissPct(Number(e.target.value))} aria-valuetext={`${missPct} percent`} /><span className="num">{missPct}%</span></div>
+        </div>
+        {be ? (
+          <>
+            <p role="status" data-testid="break-even-note"><strong>{be.breakEven.netVsAlternative >= 0 ? `Saves ${formatMinutes(be.breakEven.netVsAlternative)} over the strongest manual alternative` : `Costs ${formatMinutes(-be.breakEven.netVsAlternative)} more than the strongest manual alternative`}</strong> over {be.breakEven.points.length} occurrences and {formatMinutes(be.breakEven.netVsOriginal)} against today’s work. {be.breakEven.note}</p>
+            <BreakEvenChart be={be.breakEven} />
+            <table className="table-wrap section-gap" style={{ width: '100%' }}>
+              <caption className="sr-only">Cumulative staff-minutes</caption>
+              <thead><tr><th scope="col">Occurrence</th><th scope="col">Targeted plan</th><th scope="col">Manual alternative</th><th scope="col">Today’s work</th></tr></thead>
+              <tbody>{be.breakEven.points.map((p) => <tr key={p.occurrence}><th scope="row">{p.label}</th><td className="num">{p.targetedCumulative}</td><td className="num">{p.alternativeCumulative}</td><td className="num">{p.originalCumulative}</td></tr>)}</tbody>
             </table>
-          </div>
-        ) : (
-          <p className="muted section-gap">No effort entries recorded yet.</p>
-        )}
+          </>
+        ) : <p className="muted">Calculating…</p>}
+      </section>
+
+      <section className="card" aria-labelledby="eff-h">
+        <h2 id="eff-h" className="card__title">Record effort</h2>
+        <p className="card__subtitle">Include setup, parallel validation, recurring work, coordination, corrections and recovery. A person’s entry is a self-report; only an import from Jira can be marked as a verified worklog.</p>
+        <form onSubmit={(e) => void add(e)} className="grid-4 section-gap" style={{ alignItems: 'end' }}>
+          <div className="field"><label htmlFor="eff-phase">Phase</label>
+            <select id="eff-phase" className="select" value={phase} onChange={(e) => setPhase(e.target.value as Phase)}>
+              {(['SETUP', 'PARALLEL', 'RECURRING', 'RECOVERY', 'CORRECTION', 'COORDINATION', 'MAINTENANCE'] as Phase[]).map((p) => <option key={p} value={p}>{p.charAt(0) + p.slice(1).toLowerCase()}</option>)}
+            </select></div>
+          <div className="field"><label htmlFor="eff-cat">Kind</label>
+            <select id="eff-cat" className="select" value={category} onChange={(e) => setCategory(e.target.value as typeof category)}>
+              <option value="OBSERVED">Observed</option><option value="ESTIMATED">Estimated</option><option value="MODELED">Modeled</option>
+            </select></div>
+          <div className="field"><label htmlFor="eff-min">Minutes</label><input id="eff-min" type="number" min={0} max={10000} className="input num" value={minutes} onChange={(e) => setMinutes(e.target.value)} aria-describedby="eff-help" /><div id="eff-help" className="muted">0 means nothing was spent, which is different from not recorded.</div></div>
+          <div className="field"><label htmlFor="eff-note">Note (optional)</label><input id="eff-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} /></div>
+          <button type="submit" className="btn btn--primary" disabled={busy} data-testid="add-effort-btn">Add entry</button>
+        </form>
+        {formErr ? <div className="callout callout--danger" role="alert">{formErr}</div> : null}
+        {effortEntries.length > 0 ? (
+          <table className="table-wrap section-gap" style={{ width: '100%' }}>
+            <caption className="sr-only">Effort entries</caption>
+            <thead><tr><th scope="col">Cycle</th><th scope="col">Person</th><th scope="col">Phase</th><th scope="col">Kind</th><th scope="col">Minutes</th><th scope="col">Source</th></tr></thead>
+            <tbody>{effortEntries.map((e) => <tr key={e.id}><td className="num">{e.cycleKey}</td><td>{actorShortName(config.participants, e.actorId).split(' (')[0]}</td><td>{e.phase.toLowerCase()}</td><td>{e.category.toLowerCase()}</td><td className="num">{e.minutes}</td><td className="muted">{e.evidenceQuality === 'VERIFIED_WORKLOG' ? 'Jira worklog' : e.evidenceQuality.toLowerCase().replace('_', ' ')}</td></tr>)}</tbody>
+          </table>
+        ) : <p className="muted section-gap">Nothing recorded yet.</p>}
       </section>
 
       {cycleHistory.length > 0 ? (
-        <section className="card">
-          <h2 className="card__title">Completed &amp; restored cycle history</h2>
-          <div className="table-wrap section-gap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Cycle</th>
-                  <th>Revision</th>
-                  <th>Disposition</th>
-                  <th>Plan hash</th>
-                  <th>Recorded at</th>
-                </tr>
-              </thead>
-              <tbody>
-                {cycleHistory.map((c, i) => (
-                  <tr key={i}>
-                    <td className="num">{c.cycleKey}</td>
-                    <td className="num">{c.revision}</td>
-                    <td><span className="lozenge">{c.disposition}</span></td>
-                    <td className="mono">{c.planHash.slice(0, 14)}…</td>
-                    <td className="num">{formatIsoShort(c.recordedAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        <section className="card" aria-labelledby="ch-h">
+          <h2 id="ch-h" className="card__title">Prior cycles</h2>
+          <p className="muted">Completed, expired and restored cycles all stay visible, including failed ones.</p>
+          <table className="table-wrap" style={{ width: '100%' }}>
+            <caption className="sr-only">Cycle history</caption>
+            <thead><tr><th scope="col">Cycle</th><th scope="col">Outcome</th><th scope="col">Recorded</th></tr></thead>
+            <tbody>{cycleHistory.map((c) => <tr key={`${c.cycleKey}-${c.revision}`}><th scope="row" className="num">{c.cycleKey}</th><td>{c.disposition.toLowerCase()}</td><td className="num">{formatIsoShort(c.recordedAt)}</td></tr>)}</tbody>
+          </table>
         </section>
       ) : null}
 
-      <section className="card">
-        <h2 className="card__title">Redacted audit trail ({auditEvents.length})</h2>
-        {auditEvents.length === 0 ? (
-          <p className="muted section-gap">No mutations logged yet.</p>
-        ) : (
-          <div className="table-wrap section-gap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Rev</th>
-                  <th>Operation</th>
-                  <th>Actor</th>
-                  <th>Scope</th>
-                  <th>Result</th>
-                  <th>Summary</th>
-                  <th>Time</th>
-                </tr>
-              </thead>
-              <tbody>
-                {auditEvents.slice(0, 25).map((a) => (
-                  <tr key={a.id}>
-                    <td className="num">{a.revision}.{a.ordinal}</td>
-                    <td className="mono">{a.operation}</td>
-                    <td>{actorShortName(config.participants, a.actorId).split(' (')[0]}</td>
-                    <td>{a.changedScope}</td>
-                    <td><span className={`lozenge ${a.result === 'OK' ? 'lozenge--success' : 'lozenge--warn'}`}>{a.result}</span></td>
-                    <td>{a.summary}</td>
-                    <td className="num">{formatIsoShort(a.occurredAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      <details className="card disclosure">
+        <summary>Diagnostics and audit trail ({auditEvents.length})</summary>
+        <table className="table-wrap" style={{ width: '100%' }}>
+          <thead><tr><th scope="col">Rev</th><th scope="col">Operation</th><th scope="col">Person</th><th scope="col">Result</th><th scope="col">Summary</th><th scope="col">Time</th></tr></thead>
+          <tbody>{auditEvents.slice(0, 40).map((a) => <tr key={a.id}><td className="num">{a.revision}.{a.ordinal}</td><td className="mono">{a.operation}</td><td>{actorShortName(config.participants, a.actorId).split(' (')[0]}</td><td>{a.result}</td><td>{a.summary}</td><td className="num">{formatIsoShort(a.occurredAt)}</td></tr>)}</tbody>
+        </table>
+        {view.trial ? <p className="mono muted">Plan {view.trial.planHash.slice(0, 16)} · engine {view.planResult.engineVersion}</p> : null}
+      </details>
     </div>
   );
 }

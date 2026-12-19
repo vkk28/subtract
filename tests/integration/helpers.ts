@@ -1,7 +1,7 @@
 import { buildCommercialBundle } from '@subtract/fixtures';
 import { buildCommercialReference } from '@subtract/fixtures/reference';
 import type { TrustedContext } from '../../src/application/context.js';
-import type { ServiceDependencies } from '../../src/application/ports.js';
+import type { ServiceDependencies, TrialStore } from '../../src/application/ports.js';
 import { SubtractService } from '../../src/application/service.js';
 import { digestCanonical } from '../../src/application/hashing.js';
 import {
@@ -14,7 +14,7 @@ import {
 } from '../../src/adapters/local/index.js';
 
 export interface LiveHarness {
-  store: LocalTrialStore;
+  store: TrialStore;
   sampleStore: LocalTrialStore;
   jira: FakeJiraAdapter;
   confluence: FakeConfluenceAdapter;
@@ -25,8 +25,8 @@ export interface LiveHarness {
   service: SubtractService;
 }
 
-export async function createLiveHarness(opts?: { nowIso?: string; autoMigrate?: boolean }): Promise<LiveHarness> {
-  const store = new LocalTrialStore({ autoMigrate: opts?.autoMigrate ?? true });
+export async function createLiveHarness(opts?: { nowIso?: string; autoMigrate?: boolean; store?: TrialStore }): Promise<LiveHarness> {
+  const store: TrialStore = opts?.store ?? new LocalTrialStore({ autoMigrate: opts?.autoMigrate ?? true });
   const sampleStore = new LocalTrialStore({ autoMigrate: true });
   const jira = new FakeJiraAdapter();
   const confluence = new FakeConfluenceAdapter();
@@ -70,7 +70,7 @@ export async function seedLiveRoutine(
   routineId: string,
   installationId: string,
   coordinatorId = 'user-coord',
-  opts?: { withSnapshot?: boolean },
+  opts?: { withSnapshot?: boolean; withReference?: boolean },
 ) {
   const actorMap: Record<string, string> = {
     'sample:actor:coord-ops': coordinatorId,
@@ -128,8 +128,50 @@ export async function seedLiveRoutine(
     for (const r of responses) {
       await h.store.saveResponse(installationId, routineId, r);
     }
-    const ref = buildCommercialReference({ routineId, sealedBy: 'user-eval' });
-    await h.store.saveReferenceSet(installationId, ref);
+    if (opts?.withReference !== false) {
+      const ref = buildCommercialReference({ routineId, sealedBy: 'user-eval' });
+      await h.store.saveReferenceSet(installationId, ref);
+    }
   }
   return { config: cfg, actorMap };
+}
+
+/** Signs every required slot of a proposed trial as its required actor; returns the final revision. */
+export async function signAllSlots(
+  h: LiveHarness,
+  reviewId: string,
+  installationId: string,
+  startRev: number,
+  trial: { planHash: string; cycleKey: string; signatures: Array<{ role: string; scope?: string; requiredActorId: string }> },
+): Promise<number> {
+  let rev = startRev;
+  for (const sig of trial.signatures) {
+    const res = await h.service.signTrial(makeLiveCtx(installationId, sig.requiredActorId), {
+      commandId: `sig-${sig.role}-${sig.scope ?? 'all'}-${rev}`,
+      expectedRevision: rev,
+      reviewId,
+      mode: 'LIVE',
+      role: sig.role,
+      scope: sig.scope,
+      planHash: trial.planHash,
+      cycleKey: trial.cycleKey,
+    });
+    if (!res.ok) throw new Error(`sign failed: ${res.error.code} ${res.error.message}`);
+    rev = res.data.revision;
+  }
+  return rev;
+}
+
+/** Proposes, signs and (optionally) stages + activates a one-cycle trial for 2026-12-04. */
+export async function activateTrial(h: LiveHarness, reviewId: string, installationId = 'inst-1', coordinatorId = 'user-coord') {
+  const coord = makeLiveCtx(installationId, coordinatorId);
+  const prop = await h.service.proposeTrial(coord, { commandId: `p-${reviewId}`, expectedRevision: (await h.store.getHead(installationId, reviewId))!.revision, reviewId, mode: 'LIVE', cycleKey: '2026-12-04' });
+  if (!prop.ok || !prop.data.trial) throw new Error(`propose failed: ${prop.ok ? 'no trial' : prop.error.message}`);
+  const planHash = prop.data.trial.planHash;
+  const rev = await signAllSlots(h, reviewId, installationId, prop.data.revision, prop.data.trial);
+  const st = await h.service.stageTrial(coord, { commandId: `st-${reviewId}`, expectedRevision: rev, reviewId, mode: 'LIVE', planHash });
+  if (!st.ok || !('revision' in st.data)) throw new Error(`stage failed: ${st.ok ? '' : st.error.message}`);
+  const act = await h.service.activateTrial(coord, { commandId: `act-${reviewId}`, expectedRevision: st.data.revision, reviewId, mode: 'LIVE', planHash });
+  if (!act.ok) throw new Error(`activate failed: ${act.error.message}`);
+  return { planHash, revision: act.data.revision, view: act.data };
 }

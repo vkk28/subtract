@@ -7,6 +7,7 @@ import type {
   RoutineConfig,
   WorkStep,
 } from '@subtract/contracts';
+import { requirementAppliesOn } from './calendar';
 import { evaluateStaticCoverage } from './evidence';
 import { digestCanonical } from './hash';
 import type {
@@ -265,9 +266,7 @@ export function compile(
   }));
   const activeRequirements = requirements.filter((r) => {
     if (!r.active) return false;
-    if (r.closeOnly && !isClose) return false;
-    if (r.ordinaryOnly && isClose) return false;
-    return true;
+    return requirementAppliesOn(r, period.localDate, isClose);
   });
 
   // Derive forced scope modes from active hard-control requirements whose ONLY evidence class is FULL_PACK.
@@ -576,6 +575,7 @@ export function evaluateCandidate(
     assumeAllIndependent: model.hypothetical,
     allowUnconfirmedRoutes: model.allowUnconfirmedRoutes,
     ignoreStepAvailability,
+    localDate: model.period.localDate,
   });
 
   const available = unavailableStepIds.length === 0 || ignoreStepAvailability;
@@ -884,6 +884,7 @@ export function choose(model: PlanningModel, searchBudget: SearchBudget = {}): P
         isClose: model.isClose,
         assumeAllIndependent: model.hypothetical,
         allowUnconfirmedRoutes: model.allowUnconfirmedRoutes,
+        localDate: model.period.localDate,
       });
       if (reachabilityCache.size < 20_000) {
         reachabilityCache.set(cacheKey, cov.coverageSatisfied);
@@ -988,6 +989,7 @@ export function choose(model: PlanningModel, searchBudget: SearchBudget = {}): P
         isClose: model.isClose,
         assumeAllIndependent: true,
         allowUnconfirmedRoutes: model.allowUnconfirmedRoutes,
+        localDate: model.period.localDate,
       });
       if (hypCov.coverageSatisfied) deceptive.push(cand);
     }
@@ -1027,6 +1029,7 @@ export function choose(model: PlanningModel, searchBudget: SearchBudget = {}): P
       isClose: relaxedModel.isClose,
       assumeAllIndependent: true,
       allowUnconfirmedRoutes: true,
+      localDate: model.period.localDate,
     });
     const hasUnknownSources = model.sourceRules.some((r) => r.origin === 'UNKNOWN' || !r.confirmed);
     const hasUnconfirmedRoutes = model.routes.some((r) => !r.confirmed);

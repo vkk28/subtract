@@ -23,7 +23,8 @@ async function signAll(h: Awaited<ReturnType<typeof createLiveHarness>>, reviewI
 
 describe('One-cycle trial lifecycle and recovery', () => {
   it('runs Draft -> Parallel -> Awaiting approval -> Staging -> Active -> Evaluating -> Reviewing outcome -> Closed (no renewal)', async () => {
-    const h = await createLiveHarness();
+    // After the Dec 4 cutoff (13:00) and the sample replies (14:00), before the 15:00 fallback.
+    const h = await createLiveHarness({ nowIso: '2026-12-04T14:30:00Z' });
     await seedLiveRoutine(h, 'live-1', 'inst-1', 'user-coord');
     const coord = makeLiveCtx('inst-1', 'user-coord');
 
@@ -87,15 +88,16 @@ describe('One-cycle trial lifecycle and recovery', () => {
     const prev = await h.service.previewActions(coord, { reviewId: 'live-1', mode: 'LIVE', cycleKey: '2026-12-04', obligationId: 'moved', subjectIds: ['PROJ-104'] });
     if (!prev.ok) throw new Error('preview failed');
     const effKey = prev.data.previews[0]!.effectKey;
+    const previewId = prev.data.previewId;
     const beforeCreates = h.jira.createCallCount;
 
-    const c1 = await h.service.commitActions(coord, { commandId: 'cm1', expectedRevision: rev, reviewId: 'live-1', mode: 'LIVE', planHash: comp.data.trial.planHash, cycleKey: '2026-12-04', effectKeys: [effKey] });
+    const c1 = await h.service.commitActions(coord, { commandId: 'cm1', expectedRevision: rev, reviewId: 'live-1', mode: 'LIVE', planHash: comp.data.trial.planHash, cycleKey: '2026-12-04', effectKeys: [effKey], previewId, previewRevision: rev });
     if (!c1.ok || !c1.data.trial) throw new Error('commit1 failed');
     expect(h.jira.createCallCount).toBe(beforeCreates + 1);
     expect(c1.data.state).toBe('REVIEWING_OUTCOME');
 
     // Second commit with DIFFERENT commandId but SAME business effectKey does NOT create a duplicate!
-    const c2 = await h.service.commitActions(coord, { commandId: 'cm2', expectedRevision: c1.data.revision, reviewId: 'live-1', mode: 'LIVE', planHash: comp.data.trial.planHash, cycleKey: '2026-12-04', effectKeys: [effKey] });
+    const c2 = await h.service.commitActions(coord, { commandId: 'cm2', expectedRevision: c1.data.revision, reviewId: 'live-1', mode: 'LIVE', planHash: comp.data.trial.planHash, cycleKey: '2026-12-04', effectKeys: [effKey], previewId, previewRevision: rev });
     expect(c2.ok).toBe(true);
     expect(h.jira.createCallCount).toBe(beforeCreates + 1);
 

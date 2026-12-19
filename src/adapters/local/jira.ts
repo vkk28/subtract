@@ -22,6 +22,8 @@ export interface FakeJiraIssue {
   links: string[];
   fields: Record<string, string | null>;
   restricted?: boolean;
+  updatedAt?: string;
+  createdAt?: string;
 }
 
 export interface FakeJiraFaults {
@@ -57,6 +59,11 @@ export class FakeJiraAdapter implements WorkSource, WorkWriter {
     sourceRevision: 'rev-1',
   };
   createCallCount = 0;
+  searchCallCount = 0;
+  /** Page size for changelog pagination (simulates multi-page changelog responses). */
+  changelogPageSize = Infinity;
+  /** Called after each search page is served (lets tests mutate data mid-capture). */
+  onSearchPage?: (pageIndex: number) => void;
   private seq = 500;
   private hiddenMarkerOnce = new Set<string>();
 
@@ -77,6 +84,30 @@ export class FakeJiraAdapter implements WorkSource, WorkWriter {
 
   async canAccessAnchor(params: { actorId: string }): Promise<boolean> {
     return !(this.faults.revokedActors?.has(params.actorId) ?? false);
+  }
+
+  /** Accounts known to this fake site (tests add more). Unknown IDs are treated as non-existent. */
+  readonly accounts = new Map<string, { displayName: string; active: boolean }>();
+
+  async resolveAccounts(params: { actorId: string; accountIds: string[] }) {
+    this.checkActor(params.actorId);
+    return params.accountIds
+      .map((id) => {
+        const known = this.accounts.get(id);
+        if (known) return { accountId: id, ...known };
+        // Test convenience: "user-*" accounts exist and are active unless registered otherwise.
+        return id.startsWith('user-') ? { accountId: id, displayName: id, active: true } : null;
+      })
+      .filter((x): x is { accountId: string; displayName: string; active: boolean } => x !== null);
+  }
+
+  async searchPeople(params: { actorId: string; query: string; maxResults?: number }) {
+    this.checkActor(params.actorId);
+    const q = params.query.toLowerCase();
+    return [...this.accounts.entries()]
+      .filter(([, v]) => v.active && v.displayName.toLowerCase().includes(q))
+      .slice(0, params.maxResults ?? 20)
+      .map(([accountId, v]) => ({ accountId, displayName: v.displayName }));
   }
 
   async checkPermissions(params: { permissions: string[]; actorId: string }) {
@@ -104,15 +135,20 @@ export class FakeJiraAdapter implements WorkSource, WorkWriter {
     fields: string[];
     nextPageToken?: string | null;
     maxResults?: number;
+    updatedAfter?: string;
   }): Promise<JiraSearchPage> {
     this.checkActor(params.actorId);
+    this.searchCallCount += 1;
     const all = [...this.issues.values()].filter((iss) => {
+      if (params.updatedAfter && !(iss.updatedAt && Date.parse(iss.updatedAt) >= Date.parse(params.updatedAfter))) return false;
       if (params.explicitIssueIds?.length) return params.explicitIssueIds.includes(iss.id);
       return params.projectKeys.includes(iss.projectKey);
     });
     const offset = params.nextPageToken ? Number(params.nextPageToken.replace('tok-', '')) || 0 : 0;
     const limit = params.maxResults ?? 50;
     const slice = all.slice(offset, offset + limit);
+    const pageIndex = Math.floor(offset / limit);
+    const snapshotIssues = slice.map((iss) => ({ ...iss, fields: { ...iss.fields }, labels: [...iss.labels] }));
     const isLast = offset + limit >= all.length;
     const nextPageToken = this.faults.repeatedCursor
       ? params.nextPageToken ?? 'tok-loop'
@@ -120,20 +156,25 @@ export class FakeJiraAdapter implements WorkSource, WorkWriter {
         ? null
         : `tok-${offset + limit}`;
 
-    return {
-      issues: slice.map((iss) => ({
+    const result = {
+      issues: snapshotIssues.map((iss) => ({
         id: iss.id,
         key: iss.key,
         summary: iss.restricted ? 'Restricted' : iss.summary,
         projectKey: iss.projectKey,
         restricted: iss.restricted || this.faults.deniedIssueIds?.has(iss.id),
         fields: iss.restricted ? {} : { ...iss.fields, status: iss.status },
+        labels: iss.restricted ? [] : [...iss.labels],
+        updatedAt: iss.updatedAt,
+        createdAt: iss.createdAt,
       })),
       nextPageToken,
       isLast: !nextPageToken,
       sourceRevision: this.faults.sourceRevision ?? 'rev-1',
       total: all.length,
     };
+    this.onSearchPage?.(pageIndex);
+    return result;
   }
 
   async bulkFetchChangelogs(params: {
@@ -155,16 +196,20 @@ export class FakeJiraAdapter implements WorkSource, WorkWriter {
     const denied = params.issueIds.filter((id) => this.faults.deniedIssueIds?.has(id));
     const missing = params.issueIds.filter((id) => this.faults.missingChangelogIssueIds?.has(id) || !this.issues.has(id));
     const readable = params.issueIds.filter((id) => !denied.includes(id) && !missing.includes(id));
-    const events = this.changelogs.filter(
+    const allEvents = this.changelogs.filter(
       (e) => readable.includes(e.subjectId) && (params.fieldIds.length === 0 || params.fieldIds.includes(e.field)),
     );
-    const withEdits = new Set(events.map((e) => e.subjectId));
+    const offset = params.nextPageToken ? Number(params.nextPageToken.replace('cl-', '')) || 0 : 0;
+    const size = Number.isFinite(this.changelogPageSize) ? this.changelogPageSize : allEvents.length || 1;
+    const events = allEvents.slice(offset, offset + size);
+    const more = offset + size < allEvents.length;
+    const withEdits = new Set(allEvents.map((e) => e.subjectId));
     return {
       events,
-      nextPageToken: null,
-      missingIssueIds: missing,
-      deniedIssueIds: denied,
-      zeroEditIssueIds: readable.filter((id) => !withEdits.has(id)),
+      nextPageToken: more ? `cl-${offset + size}` : null,
+      missingIssueIds: more ? [] : missing,
+      deniedIssueIds: more ? [] : denied,
+      zeroEditIssueIds: more ? [] : readable.filter((id) => !withEdits.has(id)),
     };
   }
 

@@ -244,6 +244,22 @@ export const EvidenceRouteSchema = z.object({
 });
 export type EvidenceRoute = z.infer<typeof EvidenceRouteSchema>;
 
+/**
+ * Occurrence-level applicability of a requirement, resolved in the routine's local calendar.
+ * - EVERY_OCCURRENCE: every scheduled occurrence (e.g. every Friday)
+ * - BIWEEKLY: every second occurrence counted from `anchorDate` (required)
+ * - CLOSE_ONLY / ORDINARY_ONLY: by the routine's close rule
+ * - EXPLICIT_DATES: only the listed local dates (ad hoc requests; at least one date required)
+ * `exceptDates` removes individual occurrences (holidays, agreed exceptions).
+ */
+export const RequirementScheduleSchema = z.object({
+  kind: z.enum(['EVERY_OCCURRENCE', 'BIWEEKLY', 'CLOSE_ONLY', 'ORDINARY_ONLY', 'EXPLICIT_DATES']),
+  anchorDate: LocalDateSchema.optional(),
+  dates: z.array(LocalDateSchema).default([]),
+  exceptDates: z.array(LocalDateSchema).default([]),
+});
+export type RequirementSchedule = z.infer<typeof RequirementScheduleSchema>;
+
 export const RequirementSchema = z.object({
   id: OpaqueIdSchema,
   label: z.string().min(1).max(200),
@@ -274,6 +290,10 @@ export const RequirementSchema = z.object({
   sourceRef: z.string().max(500).optional(),
   /** Optional active flag for what-if / optional deliverables (e.g. G15). */
   active: z.boolean().default(true),
+  /** Optional occurrence schedule. When present it takes precedence over closeOnly/ordinaryOnly. */
+  schedule: RequirementScheduleSchema.optional(),
+  /** Accountable owner who must confirm changes to this requirement (defaults to recipientActorId). */
+  ownerActorId: OpaqueIdSchema.optional(),
 });
 export type Requirement = z.infer<typeof RequirementSchema>;
 
@@ -383,6 +403,15 @@ export const TargetedResponseSchema = z.object({
   evidencePointer: z.string().max(500).default(''),
   /** Optional synthetic flag indicating sample default empty reply. Never set in live mode. */
   isFixtureDefault: z.boolean().default(false),
+  /**
+   * GROUP_CONFIRMED: the respondent reviewed the whole scoped list (required for completeness).
+   * ITEM_DRAFT: an answer about one or more items only; never completes the group.
+   */
+  confirmation: z.enum(['GROUP_CONFIRMED', 'ITEM_DRAFT']).default('GROUP_CONFIRMED'),
+  /** Subjects the respondent explicitly reviewed when confirming the group. */
+  reviewedSubjectIds: z.array(OpaqueIdSchema).default([]),
+  /** Previous reply this one corrects (correction history is retained). */
+  supersedesId: OpaqueIdSchema.optional(),
 });
 export type TargetedResponse = z.infer<typeof TargetedResponseSchema>;
 
@@ -440,6 +469,29 @@ export const ConfluenceBindingSchema = z.object({
   occurrenceIndex: NonNegIntSchema.default(0),
   textFingerprint: z.string().min(1).max(128),
   requirementId: OpaqueIdSchema.optional(),
+  /** Specific requirements this passage governs (a binding never selects requirements by category). */
+  requirementIds: z.array(OpaqueIdSchema).default([]),
+  /** Accountable owner of the passage (page owner or delegated requirement owner). */
+  ownerActorId: OpaqueIdSchema.optional(),
+  /** Lifecycle of the binding. */
+  status: z.enum(['UNBOUND', 'SUGGESTED', 'PROPOSED', 'CONFIRMED', 'NEEDS_REVIEW', 'DISMISSED']).default('PROPOSED'),
+  /** Schedule the passage currently states for the bound requirements. */
+  schedule: RequirementScheduleSchema.optional(),
+  effectiveFrom: LocalDateSchema.optional(),
+  confirmedBy: OpaqueIdSchema.optional(),
+  confirmedAt: IsoInstantSchema.optional(),
+  agreementVersion: NonNegIntSchema.default(0),
+  history: z
+    .array(
+      z.object({
+        at: IsoInstantSchema,
+        actorId: OpaqueIdSchema,
+        action: z.string().min(1).max(60),
+        pageVersion: PosIntSchema.optional(),
+        note: z.string().max(300).default(''),
+      }),
+    )
+    .default([]),
   boundBy: OpaqueIdSchema,
   boundAt: IsoInstantSchema,
   needsReconfirmation: z.boolean().default(false),
@@ -457,6 +509,45 @@ export const RecoveryPolicySchema = z.object({
   workingWindowEnd: LocalTimeSchema.default('18:00'),
 });
 export type RecoveryPolicy = z.infer<typeof RecoveryPolicySchema>;
+
+/** The agreed independent test, recorded before any outcome or recommendation is shown (§9). */
+export const ValidationPlanSchema = z.object({
+  expectedPeriodKeys: z.array(OpaqueIdSchema).default([]),
+  actionTypes: z.array(OpaqueIdSchema).default([]),
+  recipients: z.array(OpaqueIdSchema).default([]),
+  evidenceRequirements: z.string().max(1000).default(''),
+  /** Periods reserved for a genuine exception; never used to tune a plan. */
+  heldOutPeriodKeys: z.array(OpaqueIdSchema).default([]),
+  /** The team's best manual redesign, recorded before the recommendation is shown. */
+  manualAlternative: z
+    .object({
+      label: z.string().min(1).max(200),
+      minutesPerOccurrence: z.array(NonNegIntSchema).max(52).default([]),
+      recordedBy: OpaqueIdSchema,
+      recordedAt: IsoInstantSchema,
+    })
+    .optional(),
+  recordedBy: OpaqueIdSchema,
+  recordedAt: IsoInstantSchema,
+});
+export type ValidationPlan = z.infer<typeof ValidationPlanSchema>;
+
+export const ConcernSchema = z.object({
+  id: OpaqueIdSchema,
+  actorId: OpaqueIdSchema,
+  scope: OpaqueIdSchema.optional(),
+  /** What decision, affected work and deadline the reporter still depends on. */
+  decision: z.string().max(300).default(''),
+  affectedWork: z.string().max(300).default(''),
+  deadline: z.string().max(60).default(''),
+  message: z.string().min(1).max(1000),
+  raisedAt: IsoInstantSchema,
+  status: z.enum(['OPEN', 'RESOLVED']).default('OPEN'),
+  resolvedBy: OpaqueIdSchema.optional(),
+  resolvedAt: IsoInstantSchema.optional(),
+  resolution: z.string().max(500).optional(),
+});
+export type Concern = z.infer<typeof ConcernSchema>;
 
 export const RoutineConfigSchema = z.object({
   schemaVersion: PosIntSchema.default(1),
@@ -504,6 +595,9 @@ export const RoutineConfigSchema = z.object({
   allowWorkflowTransitions: z.boolean().default(false),
   /** Optional custom calendar of historical periods. */
   scenarioKey: z.string().optional(),
+  validationPlan: ValidationPlanSchema.optional(),
+  /** "I still use this" reports; open ones pause affected reductions until resolved (§14). */
+  concerns: z.array(ConcernSchema).default([]),
 });
 export type RoutineConfig = z.infer<typeof RoutineConfigSchema>;
 
@@ -580,6 +674,13 @@ export const ActionIntentSchema = z.object({
   errorMessage: z.string().optional(),
   priorWorkflowState: z.string().optional(),
   candidateMatches: z.array(z.object({ id: z.string(), key: z.string(), summary: z.string() })).default([]),
+  /** Creation is tracked separately from verification and linking. */
+  creation: z.object({ createdAt: IsoInstantSchema }).optional(),
+  link: z.object({ required: z.boolean(), linked: z.boolean() }).optional(),
+  /** Server-owned preview this effect was authorized from. */
+  previewId: z.string().max(128).optional(),
+  /** Human confirmation of customer contact is separate from acknowledgment (never automatic). */
+  contactConfirmedBy: OpaqueIdSchema.optional(),
 });
 export type ActionIntent = z.infer<typeof ActionIntentSchema>;
 
@@ -625,6 +726,20 @@ export const TrialControlDataSchema = z.object({
   confirmedCaseIds: z.record(z.string(), z.array(OpaqueIdSchema)).default({}),
   recoveryReason: z.string().max(1000).optional(),
   restoredScopes: z.array(OpaqueIdSchema).default([]),
+  /** Shared steps reported as failed or unavailable during the cycle; every group depending on them loses authority. */
+  failedStepIds: z.array(OpaqueIdSchema).default([]),
+  /** Distinct recovery facts per group: instruction revoked, owner notified, work resumed. */
+  recoveryLog: z
+    .array(
+      z.object({
+        scope: OpaqueIdSchema,
+        fact: z.enum(['INSTRUCTION_REVOKED', 'OWNER_NOTIFIED', 'WORK_RESUMED']),
+        at: IsoInstantSchema,
+        by: OpaqueIdSchema,
+        reason: z.string().max(500).default(''),
+      }),
+    )
+    .default([]),
   escalated: z.boolean().default(false),
   escalationReason: z.string().max(1000).optional(),
   flaggedConcerns: z
@@ -697,5 +812,41 @@ export const JobCheckpointSchema = z.object({
   retryCount: NonNegIntSchema.default(0),
   expiresAt: IsoInstantSchema,
   updatedAt: IsoInstantSchema,
+  /** Resumable capture state (R02): everything needed to resume exactly this capture after reload. */
+  capture: z
+    .object({
+      captureId: OpaqueIdSchema,
+      queryDigest: z.string().min(1),
+      projectKeys: z.array(z.string()).default([]),
+      explicitIssueIds: z.array(OpaqueIdSchema).default([]),
+      fieldIds: z.array(z.string()).default([]),
+      changelogFieldIds: z.array(z.string()).default([]),
+      historyWeeks: z.number().int().min(1).max(26).default(1),
+      boundaryAt: IsoInstantSchema,
+      includeWorklogs: z.boolean().default(false),
+      phase: z.enum(['ISSUES', 'CHANGELOG', 'WORKLOG', 'FINALIZE', 'DONE', 'CANCELLED']).default('ISSUES'),
+      issuePage: NonNegIntSchema.default(0),
+      issueCursor: z.string().nullable().default(null),
+      issuesDone: z.boolean().default(false),
+      changelogPart: NonNegIntSchema.default(0),
+      changelogCursor: z.string().nullable().default(null),
+      pendingChangelogIssueIds: z.array(OpaqueIdSchema).default([]),
+      worklogPart: NonNegIntSchema.default(0),
+      pendingWorklogIssueIds: z.array(OpaqueIdSchema).default([]),
+      seenChangelogCursors: z.array(z.string()).default([]),
+      expectedTotal: NonNegIntSchema.nullable().default(null),
+      counts: z
+        .object({
+          issues: NonNegIntSchema.default(0),
+          restricted: NonNegIntSchema.default(0),
+          managedExcluded: NonNegIntSchema.default(0),
+          events: NonNegIntSchema.default(0),
+          worklogs: NonNegIntSchema.default(0),
+        })
+        .default({}),
+      completeness: z.enum(['COMPLETE', 'INCOMPLETE', 'PARTIAL_ACCESS', 'PENDING', 'EMPTY']).optional(),
+      reasons: z.array(z.string()).default([]),
+    })
+    .optional(),
 });
 export type JobCheckpoint = z.infer<typeof JobCheckpointSchema>;

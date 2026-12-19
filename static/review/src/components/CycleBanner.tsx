@@ -1,77 +1,28 @@
-import type { ReviewViewPayload } from '../../../../src/application/service.js';
-import { actorShortName, formatTimeOnly, stateLabel, stateTone } from '../utils/format.js';
+import { formatTimeOnly, stateLabel, stateTone } from '../utils/format.js';
+import { useActions } from './actions.js';
 
-interface CycleBannerProps {
-  view: ReviewViewPayload;
-  onOpenTrial: () => void;
-  onRestoreAll: () => void;
-  busy: boolean;
-}
-
-export function CycleBanner({ view, onOpenTrial, onRestoreAll, busy }: CycleBannerProps) {
-  const trial = view.trial;
-  if (!trial || view.state === 'DRAFT') return null;
-
-  const signedCount = trial.signatures.filter((s) => s.signedAt && !s.withdrawnAt).length;
-  const totalSigs = trial.signatures.length;
+/** One line for the cycle in progress: where it stands, who has acted, and the next safe step. */
+export function CycleBanner() {
+  const { view, go } = useActions();
+  const trial = view?.trial;
+  if (!view || !trial || view.state === 'DRAFT') return null;
+  const signed = trial.signatures.filter((s) => s.signedAt && !s.withdrawnAt).length;
   const staged = trial.actionIntents.filter((a) => a.kind === 'STAGE_REVIEW_TASK' || a.kind === 'STAGE_CHECK_TASK');
-  const verifiedStaged = staged.filter((a) => a.status === 'VERIFIED').length;
   const tone = stateTone(view.state);
-  const bannerMod =
-    tone === 'success'
-      ? 'cycle-banner--success'
-      : tone === 'danger'
-        ? 'cycle-banner--danger'
-        : tone === 'warn'
-          ? 'cycle-banner--warn'
-          : '';
-  const isTerminal = ['CLOSED', 'RESTORED', 'EXPIRED'].includes(view.state);
-
+  const terminal = ['CLOSED', 'RESTORED', 'EXPIRED'].includes(view.state);
+  const reverting = Object.values(view.instructions).filter((i) => i.code === 'RESTORED' || i.code === 'SHARED_DEPENDENCY_FAILED').length;
   return (
-    <div className={`cycle-banner ${bannerMod}`} role="region" aria-label="Active trial cycle status" data-testid="cycle-banner">
+    <div className={`cycle-banner ${tone === 'success' ? 'cycle-banner--success' : tone === 'danger' ? 'cycle-banner--danger' : tone === 'warn' ? 'cycle-banner--warn' : ''}`} role="region" aria-label="Cycle in progress" data-testid="cycle-banner">
       <div className="cycle-banner__inner">
         <div className="row" style={{ gap: 10 }}>
           <span className={`lozenge lozenge--${tone}`}>{stateLabel(view.state)}</span>
           <strong>Cycle {trial.cycleKey}</strong>
-          <span className="lozenge">
-            {view.environment === 'SAMPLE' ? 'Simulated (no Jira writes)' : 'Authorized Jira writes'}
-          </span>
-          <span className="muted num">
-            Approvals: {signedCount}/{totalSigs}
-          </span>
-          {staged.length > 0 ? (
-            <span className="muted num">
-              Staged tasks: {verifiedStaged}/{staged.length} verified
-              {staged
-                .filter((a) => a.externalIssueKey)
-                .map((a) => ` (${a.externalIssueKey})`)
-                .join('')}
-            </span>
-          ) : null}
-          <span className="muted">
-            Recovery owner: {actorShortName(view.config.participants, trial.recoveryOwnerId).split(' (')[0]}
-          </span>
-          <span className="muted num">
-            Latest fallback: {formatTimeOnly(trial.latestFallbackStart)}
-          </span>
+          <span className="muted num">Approvals {signed}/{trial.signatures.length}</span>
+          {staged.length > 0 ? <span className="muted num">Tasks verified {staged.filter((a) => a.status === 'VERIFIED').length}/{staged.length}</span> : null}
+          {reverting > 0 ? <span className="muted">{reverting} group(s) back on original work</span> : null}
+          <span className="muted num">Fallback by {formatTimeOnly(trial.latestFallbackStart)}</span>
         </div>
-
-        <div className="row">
-          <button type="button" className="btn btn--sm" onClick={onOpenTrial}>
-            Open trial
-          </button>
-          {!isTerminal ? (
-            <button
-              type="button"
-              className="btn btn--sm btn--danger"
-              onClick={onRestoreAll}
-              disabled={busy}
-              data-testid="banner-restore-btn"
-            >
-              Restore original work
-            </button>
-          ) : null}
-        </div>
+        <button type="button" className="btn btn--sm" onClick={() => go('trials')}>{terminal ? 'See outcome' : 'Open trial'}</button>
       </div>
     </div>
   );

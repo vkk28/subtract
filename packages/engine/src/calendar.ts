@@ -46,6 +46,88 @@ export function isCloseDate(
   return next.month !== dt.month;
 }
 
+/** Whole days between two local dates (b - a). */
+export function daysBetweenLocal(a: string, b: string): number {
+  const da = DateTime.fromISO(a, { zone: 'UTC' });
+  const db = DateTime.fromISO(b, { zone: 'UTC' });
+  if (!da.isValid || !db.isValid) throw new Error(`Invalid local date: ${a} / ${b}`);
+  return Math.round(db.diff(da, 'days').days);
+}
+
+export interface RequirementApplicabilityInput {
+  closeOnly?: boolean;
+  ordinaryOnly?: boolean;
+  schedule?: {
+    kind: 'EVERY_OCCURRENCE' | 'BIWEEKLY' | 'CLOSE_ONLY' | 'ORDINARY_ONLY' | 'EXPLICIT_DATES';
+    anchorDate?: string;
+    dates?: ReadonlyArray<string>;
+    exceptDates?: ReadonlyArray<string>;
+  };
+}
+
+/**
+ * Resolves whether a requirement applies on one occurrence (local date in the routine's zone).
+ * A schedule takes precedence over the legacy closeOnly/ordinaryOnly flags.
+ * BIWEEKLY without an anchor and EXPLICIT_DATES without dates never apply (callers must
+ * ask for the missing anchor or dates instead of guessing).
+ */
+export function requirementAppliesOn(req: RequirementApplicabilityInput, localDate: string, isClose: boolean): boolean {
+  const s = req.schedule;
+  if (!s) {
+    if (req.closeOnly && !isClose) return false;
+    if (req.ordinaryOnly && isClose) return false;
+    return true;
+  }
+  if (s.exceptDates?.includes(localDate)) return false;
+  switch (s.kind) {
+    case 'EVERY_OCCURRENCE':
+      return true;
+    case 'CLOSE_ONLY':
+      return isClose;
+    case 'ORDINARY_ONLY':
+      return !isClose;
+    case 'EXPLICIT_DATES':
+      return (s.dates ?? []).includes(localDate);
+    case 'BIWEEKLY': {
+      if (!s.anchorDate) return false;
+      const d = daysBetweenLocal(s.anchorDate, localDate);
+      return d % 14 === 0;
+    }
+    default:
+      return false;
+  }
+}
+
+/** Validates a schedule and returns the clarification needed, if any. */
+export function scheduleClarification(schedule: RequirementApplicabilityInput['schedule']): string | null {
+  if (!schedule) return null;
+  if (schedule.kind === 'BIWEEKLY' && !schedule.anchorDate) {
+    return 'A biweekly request needs an anchor date: which occurrence is the first one?';
+  }
+  if (schedule.kind === 'EXPLICIT_DATES' && (schedule.dates ?? []).length === 0) {
+    return 'An ad hoc request needs the explicit dates it applies to.';
+  }
+  return null;
+}
+
+/**
+ * Finds the scheduled occurrence that a visit on `localDate` belongs to: the next occurrence of
+ * `dayOfWeek` on or after the date (a Wednesday visit resolves to that week's Friday).
+ */
+export function resolveOccurrenceDate(localDate: string, dayOfWeek = 5): string {
+  const dt = DateTime.fromISO(localDate, { zone: 'UTC' });
+  if (!dt.isValid) throw new Error(`Invalid local date: ${localDate}`);
+  const diff = (dayOfWeek - dt.weekday + 7) % 7;
+  return dt.plus({ days: diff }).toISODate()!;
+}
+
+/** Converts a UTC instant to the local calendar date in `zone`. */
+export function localDateInZone(instantIso: string, zone: string): string {
+  const dt = DateTime.fromISO(instantIso, { zone: 'UTC' }).setZone(zone);
+  if (!dt.isValid) throw new Error(`Invalid instant ${instantIso} or zone ${zone}`);
+  return dt.toISODate()!;
+}
+
 export interface CalendarOptions {
   zone: string;
   cutoff: string;

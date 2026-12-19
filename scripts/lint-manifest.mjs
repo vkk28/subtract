@@ -85,18 +85,25 @@ function checkManifestFile(filePath) {
     }
   }
 
-  // Validate against official @forge/manifest JSON schema when installed with Forge CLI.
-  const forgeManifestCandidates = [
-    '/opt/homebrew/lib/node_modules/@forge/cli/node_modules/@forge/manifest/out/schema/manifest-schema.json',
-    '/usr/local/lib/node_modules/@forge/cli/node_modules/@forge/manifest/out/schema/manifest-schema.json',
-  ];
-  const schemaPath = forgeManifestCandidates.find((p) => fs.existsSync(p));
-  if (schemaPath) {
-    const ajvPath = path.resolve(schemaPath, '../../../../../ajv');
-    const Ajv = require(ajvPath);
+  // Validate against the official @forge/manifest JSON schema resolved from this repository's dependencies
+  // (portable; no machine-specific paths).
+  let schemaPath;
+  try {
+    // The package restricts deep imports, so locate its root via the main entry and read the schema file.
+    const entry = require.resolve('@forge/manifest');
+    const root = entry.slice(0, entry.lastIndexOf(`${path.sep}out${path.sep}`) + 1) || path.dirname(entry);
+    const candidate = path.join(root, 'out', 'schema', 'manifest-schema.json');
+    schemaPath = fs.existsSync(candidate) ? candidate : undefined;
+  } catch {
+    schemaPath = undefined;
+  }
+  if (!schemaPath) {
+    errors.push('Cannot resolve @forge/manifest/out/schema/manifest-schema.json. Run `npm ci` so the offline schema check can run (this check is never skipped silently).');
+  } else {
+    const Ajv = require('ajv');
     const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
     const ajv = new Ajv({ allErrors: true, strict: false, logger: false });
-    const validate = ajv.compile(schema);
+  const validate = ajv.compile(schema);
     // Bundled `@forge/manifest` <= 13.11.x omits `app.rovo` from its offline JSON schema while
     // Atlassian's live `forge lint` validator accepts and enforces it; strip only for offline AJV.
     const docForAjv =
@@ -119,15 +126,29 @@ function checkManifestFile(filePath) {
 }
 
 const main = checkManifestFile('manifest.yml');
-console.log(`manifest.yml valid (${main.doc.permissions.scopes.length} scopes; official @forge/manifest JSON schema: ${main.schemaValidated ? 'checked' : 'skipped (no local forge CLI schema)'}).`);
-
+console.log(`manifest.yml valid (${main.doc.permissions.scopes.length} scopes; offline @forge/manifest schema checked).`);
 if (fs.existsSync('manifest.reduced.yml')) {
   const red = checkManifestFile('manifest.reduced.yml');
   console.log(`manifest.reduced.yml valid (${red.doc.permissions.scopes.length} scopes; Graph omitted).`);
 }
 
-if (main.doc.app.id === PLACEHOLDER_ID) {
-  console.log('Note: manifest.yml holds the unregistered placeholder app ID; skipping remote `forge lint` lookup until `forge register` is run in an approved workspace.');
+// Authenticated validation is separate and explicit: `npm run manifest:forge-lint` (needs a registered app and a Forge login).
+// A skipped validator is reported as SKIPPED, never as passing.
+if (process.argv.includes('--forge')) {
+  if (main.doc.app.id === PLACEHOLDER_ID) {
+    console.error('FORGE LINT NOT RUN: manifest.yml holds the placeholder app ID. Register the app first.');
+    process.exit(2);
+  }
+  try {
+    execFileSync('forge', ['lint', '--non-interactive'], { stdio: 'inherit' });
+    console.log('forge lint: completed with no errors.');
+  } catch (err) {
+    // `forge lint` exits non-zero for an informational "approval" (e.g. a major-version upgrade after a scope change).
+    const out = String(err?.stdout ?? '');
+    console.error(`forge lint exited with status ${err?.status ?? 'unknown'}. Review the output above; an approval notice means the next deploy is a major version upgrade that administrators must approve.`);
+    if (!/approval/i.test(out) && process.env.SUBTRACT_FORGE_LINT_ALLOW_APPROVAL !== '1') process.exit(err?.status || 1);
+    process.exit(err?.status || 1);
+  }
 } else {
-  execFileSync('forge', ['lint', '--non-interactive'], { stdio: 'inherit' });
+  console.log('SKIPPED: authenticated `forge lint` (run `npm run manifest:forge-lint` with Forge credentials).');
 }
