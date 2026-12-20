@@ -376,6 +376,7 @@ export async function finalizeCapture(params: {
       metadata: { projectKey: iss.projectKey, ...(iss.createdAt ? { createdAt: iss.createdAt } : {}), ...(groups.length > 1 ? { alsoIn: groups.slice(1).join(',') } : {}) },
     });
   }
+  if (unmatched.length || overlapping.length) reasons.push('Resolve unmatched and overlapping groups before validation.');
   if (unmatched.length > 0) warnings.push(`${unmatched.length} item(s) match no configured group and were left out: map them in setup.`);
   if (overlapping.length > 0) warnings.push(`${overlapping.length} item(s) match more than one group; each is counted in its first group until you resolve it.`);
   if (managed.length > 0) warnings.push(`${managed.length} SUBTRACT-created task(s) were excluded from discovery and replay.`);
@@ -430,7 +431,7 @@ export async function finalizeCapture(params: {
   });
 
   const completeness: SnapshotPayload['completeness'] =
-    deniedIds.length > 0 ? 'PARTIAL_ACCESS' : reasons.length > 0 || !derived.complete || missingIds.length > 0 ? 'INCOMPLETE' : 'COMPLETE';
+    deniedIds.length > 0 ? 'PARTIAL_ACCESS' : periodSpecs.some(p=>p.completeness!=='COMPLETE') || reasons.length > 0 || !derived.complete || missingIds.length > 0 ? 'INCOMPLETE' : 'COMPLETE';
   const emptyConfirmed = completeness === 'COMPLETE' && subjects.length === 0;
   const snapshot: SnapshotPayload = {
     snapshotId: `snap-${c.captureId}`,

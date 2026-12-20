@@ -17,35 +17,41 @@ function planSummary(view: ReviewViewPayload, plan: CandidatePlan): string {
   const fulls = Object.entries(plan.modeByScope).filter(([, m]) => m === 'FULL').map(([s]) => label(s));
   const total = Object.keys(plan.modeByScope).length;
   const parts: string[] = [];
-  if (fulls.length === total && total > 0 && del?.isOriginalOutput) return `All ${total} packs · ${formatMinutes(plan.recurringMinutes)}`;
+  if (fulls.length === total && total > 0 && del?.isOriginalOutput) return `All ${total} packs`;
   if (del && !del.isOriginalOutput) parts.push(del.label.replace(/^Shared /, '').replace(/ \(\d+ min\)/, ''));
   if (fulls.length > 0) parts.push(fulls.length === total ? 'all packs' : `${fulls.join(', ')} full`);
   if (checks.length === total && total > 0) parts.push('a check from every group');
   else if (checks.length > 0) parts.push(`${checks.join(', ')} check`);
-  return `${parts.join(' + ')} · ${formatMinutes(plan.recurringMinutes)}`;
+  return parts.join(" + ");
 }
 
 function focusPeriod(view: ReviewViewPayload): string | null {
   const chosen = view.chosenReplay;
   const naive = view.naiveReplay;
-  if (!chosen) return view.periods[view.periods.length - 1]?.key ?? null;
-  // The first occurrence where the shortcut and the supported plan disagree is the most instructive.
+  const differs = (a: PeriodPrediction, b: PeriodPrediction) =>
+    Object.keys({ ...a.predictedByObligation, ...b.predictedByObligation }).some((ob) => (a.predictedByObligation[ob] ?? []).join() !== (b.predictedByObligation[ob] ?? []).join());
+  // The first occurrence where the shortcut loses a case that today's work finds is the most instructive.
   for (const p of naive.periods) {
-    const c = chosen.periods.find((x) => x.periodKey === p.periodKey);
-    if (!c) continue;
-    const differs = Object.keys(p.predictedByObligation).some((ob) => (p.predictedByObligation[ob] ?? []).join() !== (c.predictedByObligation[ob] ?? []).join());
-    if (differs) return p.periodKey;
+    const base = view.baselineReplay.periods.find((x) => x.periodKey === p.periodKey);
+    if (base && differs(base, p)) return p.periodKey;
+  }
+  if (chosen) {
+    for (const p of naive.periods) {
+      const c = chosen.periods.find((x) => x.periodKey === p.periodKey);
+      if (c && differs(p, c)) return p.periodKey;
+    }
   }
   return view.periods[view.periods.length - 1]?.key ?? null;
 }
 
 export function DecisionScreen() {
   const { view, run, busy, go, isSample } = useActions();
-  const [selected, setSelected] = useState<PlanKey>('smallest');
+  const [selected, setSelected] = useState<PlanKey>('cheapest');
   const [activeCase, setActiveCase] = useState<string | null>(null);
   const [stillUseOpen, setStillUseOpen] = useState(false);
   const [openNode, setOpenNode] = useState<string | null>(null);
-  const analysis = useMemo(() => (view ? analyze(view, selected) : null), [view, selected]);
+  const [period,setPeriod]=useState('');
+  const analysis = useMemo(() => (view ? analyze(view, selected,period) : null), [view, selected,period]);
   if (!view || !analysis) return null;
   const { planResult } = view;
   const smallest = planResult.chosenPlan;
@@ -56,6 +62,11 @@ export function DecisionScreen() {
     { key: 'cheapest', kicker: 'Cheapest rejected', plan: cheapest, note: cheapest ? 'Lower cost, but it does not cover every need.' : 'No cheaper option was rejected.' },
     { key: 'smallest', kicker: 'Smallest supported', plan: smallest, note: smallest ? 'The least work that still covers every requirement.' : 'No supported plan exists yet.' },
   ];
+  const calendar=view.calendarPricing;
+  const original=calendar.strategies.find(x=>x.strategyId==='original');
+  const manual=calendar.strategies.find(x=>x.strategyId==='checks-everywhere');
+  const checks=view.config.scopes.filter(s=>smallest?.modeByScope[s.id]==='CHECK');
+  const skips=view.config.scopes.filter(s=>smallest?.modeByScope[s.id]==='SKIP');
   const cap = view.captureStatus.inUse;
   const q = view.questions[0];
   const me = view.actorId;
@@ -64,7 +75,6 @@ export function DecisionScreen() {
   const inForceCount = inForce.filter((i) => i.verified && i.code === 'IN_FORCE').length;
   const closeDates = view.config.requirements.some((r) => r.active && (r.closeOnly || r.schedule?.kind === 'CLOSE_ONLY'));
   const confirmOrigin = (ruleId: string, origin: SourceOrigin) => void run('confirmOrigin', { sourceRuleId: ruleId, origin }, 'Origin recorded.');
-  const sel = plans.find((p) => p.key === selected)!;
 
   return (
     <div className="stack" style={{ gap: 16 }} data-testid="decision-screen">
@@ -73,15 +83,16 @@ export function DecisionScreen() {
         <div className="row row--between" style={{ alignItems: 'flex-start' }}>
           <div>
             <h1 id="decision-h" className="card__title">{view.config.title}</h1>
+            {checks.length===1 && skips.length>0?<p className="decision-lead">{skips.length} groups could skip preparation if {checks[0]?.label} confirms the changes.</p>:null}
             <div className="status-line">
-              <span>Occurrence <strong>{analysis.periodKey ?? '—'}</strong></span>
+              <span><label>Replay <select aria-label="Replay occurrence" value={analysis.periodKey??''} onChange={e=>setPeriod(e.target.value)}>{view.periods.map(p=><option key={p.key} value={p.key}>{p.localDate}{p.isClose?' · close':''}</option>)}</select></label></span>
               <span>{view.config.zone}</span>
               {closeDates ? <span className="lozenge lozenge--warn">Month-end needs full detail</span> : null}
               <span className={`lozenge ${isSample ? 'lozenge--discovery' : 'lozenge--success'}`}>{isSample ? 'Sample (synthetic)' : 'Live'}</span>
             </div>
           </div>
           <div className="row" style={{ gap: 8 }}>
-            <span className="lozenge lozenge--brand" data-testid="proposed-indicator">Proposed: {smallest ? formatMinutes(smallest.recurringMinutes) : 'none'}</span>
+            <span className="lozenge lozenge--brand" data-testid="proposed-indicator">Ordinary proposal · {smallest ? formatMinutes(smallest.recurringMinutes) : 'none'}</span>
             <span className={`lozenge ${inForceCount > 0 ? 'lozenge--success' : ''}`} data-testid="inforce-indicator">
               In force: {inForceCount > 0 ? `${inForceCount} group(s) · ${stateLabel(view.state)}` : 'nothing (original work)'}
             </span>
@@ -104,7 +115,7 @@ export function DecisionScreen() {
       {/* 2. Plan selector */}
       <section className="card" aria-labelledby="plans-h">
         <h2 id="plans-h" className="card__title">Compare plans</h2>
-        <p className="card__subtitle">Lower cost is not permission to skip. Select a plan to see what it would miss.</p>
+
         <div className="plan-grid section-gap" role="radiogroup" aria-label="Plans">
           {plans.map((p) => (
             <button key={p.key} type="button" role="radio" aria-checked={selected === p.key} disabled={!p.plan} className="plan-card" onClick={() => setSelected(p.key)} data-testid={`plan-${p.key}`}>
@@ -112,23 +123,26 @@ export function DecisionScreen() {
               <span className="plan-card__minutes">{p.plan ? formatMinutes(p.plan.recurringMinutes) : '—'}</span>
               <span>{p.plan ? planSummary(view, p.plan) : p.note}</span>
               <span className="muted">{p.note}</span>
-              {p.plan && p.key !== 'current' ? <span className={p.plan.feasible ? 'diff-same' : 'diff-add'}>{p.plan.feasible ? `${formatDelta(p.plan.recurringMinutes - current.recurringMinutes)} vs today · covers every requirement` : `${formatDelta(p.plan.recurringMinutes - current.recurringMinutes)} vs today · does not cover ${p.plan.coverage.uncoveredRequirements.length} requirement(s)`}</span> : null}
+              {p.plan && p.key !== 'current' ? <span className={p.plan.feasible ? 'diff-same' : 'diff-add'}>{p.plan.feasible ? `${formatDelta(current.recurringMinutes - p.plan.recurringMinutes)} saved · covers every requirement` : `${formatDelta(current.recurringMinutes - p.plan.recurringMinutes)} saved · uncovered requirements · ${p.plan.coverage.uncoveredRequirements.length}`}</span> : null}
             </button>
           ))}
         </div>
-        {view.calendarPricing.proposedTotalMinutes !== null ? (
-          <p className="muted section-gap">
-            Over the next {view.calendarPricing.count} occurrences the {view.scenario.kind === 'DRAFT' ? 'unsaved scenario' : 'saved configuration'} costs <strong className="num">{formatMinutes(view.calendarPricing.proposedTotalMinutes)}</strong> against <strong className="num">{formatMinutes(view.calendarPricing.baseTotalMinutes)}</strong> today.
-          </p>
-        ) : null}
+        <div className="horizon" data-testid="horizon">
+          <span>{calendar.periods.map(p=>p.localDate).join(' · ')}</span>
+          {original && <span>Today <strong>{formatMinutes(original.totalMinutes)}</strong></span>}
+          {manual && <span>Manual <strong>{formatMinutes(manual.totalMinutes)}</strong></span>}
+          <span>Targeted <strong>{formatMinutes(calendar.proposedTotalMinutes)}</strong></span>
+          {view.scenario.kind==='DRAFT' && <span>Unsaved draft vs saved {formatMinutes(view.savedCalendarPricing.proposedTotalMinutes)}</span>}
+        </div>
       </section>
 
       {/* 3. Consequence */}
       <section className="card" aria-labelledby="cons-h" data-testid="consequence">
-        <h2 id="cons-h" className="card__title">What {sel.kicker.toLowerCase()} means for {analysis.periodKey ?? 'this occurrence'}</h2>
+        <h2 id="cons-h" className="card__title">Who needs a follow-up on {analysis.periodKey ?? 'this occurrence'}?</h2>
         {analysis.headline ? <p className="callout callout--warn" role="status">{analysis.headline}</p> : <p className="callout callout--success" role="status">Every case on today’s lists is still on the lists under this plan.</p>}
+        {selected==='cheapest' && checks.length===1 && analysis.cases.some(c=>c.status==='dropped') ? <button className="btn btn--primary btn--sm" onClick={()=>setSelected('smallest')}>Add {checks[0]?.label} check · {formatMinutes((smallest?.recurringMinutes??0)-(cheapest?.recurringMinutes??0))}</button>:null}
         <div role="list" aria-label="Cases">
-          {analysis.cases.map((c) => (
+          {analysis.cases.slice().sort((a,b)=>Number(a.status==='kept')-Number(b.status==='kept')).map((c) => (
             <div key={`${c.obligation}:${c.id}`} role="listitem" className={`case-row case-row--${c.status === 'dropped' ? 'lost' : 'kept'}`} aria-current={activeCase === c.id ? 'true' : undefined}>
               <div>
                 <button type="button" className="btn btn--subtle btn--sm" onClick={() => setActiveCase(activeCase === c.id ? null : c.id)} aria-pressed={activeCase === c.id}>{c.label}</button>
@@ -146,6 +160,7 @@ export function DecisionScreen() {
 
       {/* 4. Evidence */}
       <section className="card" aria-labelledby="evid-h" data-testid="evidence">
+        {view.evidencePaged && analysis.periodKey && <EvidencePages key={[view.reviewId,view.revision,view.baselineReplay.predictionDigest,analysis.periodKey].join('/')} periodKey={analysis.periodKey} />}
         <h2 id="evid-h" className="card__title">Why the evidence disappears</h2>
         <p className="card__subtitle">From the source, through the preparation, to the evidence left and who still needs it.</p>
         {analysis.paths.map((p) => (
@@ -184,7 +199,7 @@ export function DecisionScreen() {
             <p className="muted">No recorded change depends on a removed step in this plan, so Jira alone tells the two situations apart.</p>
           )}
         </details>
-        <table className="table-wrap" style={{ width: '100%', marginTop: 12 }}>
+        <table className="data-table" style={{ width: '100%', marginTop: 12 }}>
           <caption className="sr-only">Equivalent table of evidence paths</caption>
           <thead><tr><th scope="col">Group</th><th scope="col">Work in this plan</th><th scope="col">Date source</th><th scope="col">Evidence left</th><th scope="col">Still needed by</th></tr></thead>
           <tbody>
@@ -200,7 +215,7 @@ export function DecisionScreen() {
         </table>
         <p className="muted section-gap">
           Matches on a list are not the same as complete evidence, and neither is the same as every requirement being covered:{' '}
-          <strong>{analysis.listMatches}</strong> list match(es) · <strong>{analysis.evidenceComplete ? 'complete' : 'incomplete'}</strong> evidence · <strong>{analysis.obligationsCovered}</strong> requirement(s) covered.
+          <strong>{analysis.listMatches}</strong> matching lists · <strong>{analysis.evidenceComplete ? 'complete' : 'incomplete'}</strong> evidence · <strong>{analysis.obligationsCovered}</strong> requirements covered.
         </p>
       </section>
 
@@ -230,7 +245,7 @@ export function DecisionScreen() {
           <p className="muted">No unresolved question changes the plan.</p>
         )}
         <div className="row section-gap">
-          <button type="button" className="btn btn--primary" disabled={!view.canApprove || !view.actorRoles.includes('COORDINATOR')} onClick={() => go('trials')} data-testid="preview-parallel-btn">Preview parallel check</button>
+          <button type="button" className="btn btn--primary" disabled={!smallest || !view.actorRoles.includes('COORDINATOR')} onClick={() => go('trials')} data-testid="preview-parallel-btn">Preview parallel check</button>
           <button type="button" className="btn" disabled={inForceCount === 0 || !view.actorRoles.some((r) => r === 'COORDINATOR' || r === 'BACKUP')} onClick={() => go('trials')}>Restore affected work</button>
           <button type="button" className="btn" onClick={() => setStillUseOpen(true)} data-testid="still-use-btn">I still use this</button>
         </div>
@@ -306,10 +321,19 @@ interface Analysis {
   obligationsCovered: string;
 }
 
+/** Plain-language reason a case disappears: what the fact really is versus what Jira shows without the removed work. */
+function droppedDetail(cfg: ReviewViewPayload['config'], id: string, base: PeriodPrediction | undefined, sel: PeriodPrediction | undefined, _obligation: string, owner?: string): string | null {
+  const field = cfg.fieldMap.trackedDateFieldId;
+  const real = base?.finalState[id]?.fields[field];
+  const seen = sel?.finalState[id]?.fields[field];
+  if (!real?.known || !seen || real.value === seen.value || !seen.wasMasked) return null;
+  return `The date really moved, from ${seen.value ?? 'unset'} to ${real.value}. Without the removed preparation Jira still shows ${seen.value ?? 'no date'}, because ${owner ?? 'the owner'} records the change only while preparing the report.`;
+}
+
 /** Derives every label, case and number on the decision screen from the routine's own data. */
-function analyze(view: ReviewViewPayload, selected: PlanKey): Analysis {
+function analyze(view: ReviewViewPayload, selected: PlanKey, date:string): Analysis {
   const cfg = view.config;
-  const periodKey = focusPeriod(view);
+  const periodKey = view.periods.some(p=>p.key===date)?date:focusPeriod(view);
   const plan = selected === 'current' ? view.planResult.baselinePlan : selected === 'cheapest' ? (view.planResult.bestRejectedShortcut ?? view.planResult.baselinePlan) : (view.planResult.chosenPlan ?? view.planResult.baselinePlan);
   const replayFor = selected === 'current' ? view.baselineReplay : selected === 'cheapest' ? view.naiveReplay : (view.chosenReplay ?? view.baselineReplay);
   const pick = (r: { periods: PeriodPrediction[] } | null) => r?.periods.find((p) => p.periodKey === periodKey);
@@ -318,6 +342,7 @@ function analyze(view: ReviewViewPayload, selected: PlanKey): Analysis {
   const naiveP = pick(view.naiveReplay);
   const subj = (id: string) => cfg.subjects.find((s) => s.id === id);
   const groupLabel = (id: string) => cfg.scopes.find((s) => s.id === id)?.label ?? id;
+  const groupOwner = (scopeId: string) => cfg.participants.find((p) => p.actorId === cfg.scopes.find((x) => x.id === scopeId)?.ownerId)?.displayName;
   const cases: CaseLine[] = [];
   const lostMoved: string[] = [];
   for (const ob of cfg.obligations) {
@@ -339,16 +364,16 @@ function analyze(view: ReviewViewPayload, selected: PlanKey): Analysis {
         status,
         detail:
           status === 'dropped'
-            ? gaps?.summary ?? 'No surviving evidence in this plan reports it.'
+            ? droppedDetail(cfg, id, base, selP, ob.label, s?.scope ? groupOwner(s.scope) : undefined) ?? gaps?.summary ?? 'No surviving evidence in this plan reports it.'
             : status === 'recovered'
-              ? `${trace?.summary ?? 'Reported by a scoped check.'} The check restores what the removed preparation used to provide.`
+              ? `${s?.scope ? groupOwner(s.scope) ?? 'The owner' : 'The owner'} reports it in the ${s?.scope ? groupLabel(s.scope) : ''} check, which restores what the removed preparation used to provide. The reply does not update the date in Jira.`
               : trace?.summary ?? 'Reported by evidence that survives.',
       });
       if (status === 'dropped') lostMoved.push(s?.label ?? id);
     }
   }
   cases.sort((a, b) => (a.status === b.status ? a.label.localeCompare(b.label) : a.status === 'dropped' ? -1 : 1));
-  const headline = lostMoved.length > 0 ? `This plan drops ${lostMoved.join(', ')} from the lists today’s work would produce.${view.counterfactual ? ` ${view.counterfactual.summary}` : ''}` : null;
+  const headline = lostMoved.length > 0 ? `This plan drops ${lostMoved.join(', ')} from the lists today’s work would produce.` : null;
 
   // Evidence paths for groups that depend on preparation in this routine.
   const dateField = cfg.fieldMap.trackedDateFieldId;
@@ -382,7 +407,46 @@ function analyze(view: ReviewViewPayload, selected: PlanKey): Analysis {
     headline,
     paths,
     listMatches: cmpFor ? `${cmpFor.matchingListPeriods}/${cmpFor.totalPeriods}` : '—',
-    evidenceComplete: Boolean(selP?.evidenceComplete) && (pc ? pc.evidenceComplete : true),
+    evidenceComplete: plan.coverage.coverageSatisfied && Boolean(selP?.evidenceComplete) && (pc ? pc.evidenceComplete : true),
     obligationsCovered: `${plan.coverage.coveredRequirementIds.length}/${plan.coverage.coveredRequirementIds.length + plan.coverage.uncoveredRequirements.length}`,
   };
+}
+
+interface EvidenceBatch {
+  rows: {id:string;label:string;plans:{state?:{fields:Record<string,unknown>};traces?:unknown[]}[]}[];
+  next:number|null;
+}
+
+function EvidencePages({periodKey}:{periodKey:string}) {
+  const {view,read}=useActions();
+  const [batch,setBatch]=useState<EvidenceBatch>();
+  const [offset,setOffset]=useState(0);
+  const [loading,setLoading]=useState(false);
+  const [error,setError]=useState('');
+  if(!view) return null;
+  const load=async(start:number)=>{
+    setLoading(true);
+    setError('');
+    try {
+      const result=await read<EvidenceBatch>('evidencePage',{revision:view.revision,digest:view.baselineReplay.predictionDigest,periodKey,offset:start});
+      if(result.ok){ setBatch(result.data); setOffset(start); }
+      else setError(result.error.message);
+    } catch { setError('Could not load this page. Try again.'); }
+    finally {setLoading(false);}
+  };
+  return <div aria-busy={loading}>
+    {!batch && <button className="btn" disabled={loading} onClick={()=>void load(0)}>Inspect cases for {periodKey}</button>}
+    {error && <p role="alert">{error}</p>}
+    {batch && <>
+      <p role="status">Cases {offset+1}–{offset+batch.rows.length} of {view.config.subjects.length}</p>
+      <button className="btn" disabled={!offset || loading} onClick={()=>void load(offset-100)}>Previous cases</button>
+      <button className="btn" disabled={batch.next===null || loading} onClick={()=>void load(batch.next ?? 0)}>Next cases</button>
+      {batch.rows.map(row=><details key={row.id}><summary>{row.label}</summary>
+        {row.plans.map((plan,index)=><div key={index}><strong>{['Today','Shortcut','Recommended'][index]}</strong>
+          {plan.state ? <ul>{Object.entries(plan.state.fields).map(([name,value])=><li key={name}>{name} — {String(value ?? 'Unknown')}</li>)}</ul> : <p>No state available</p>}
+          {!!plan.traces?.length && <details><summary>Decision trace</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(plan.traces,null,2)}</pre></details>}
+        </div>)}
+      </details>)}
+    </>}
+  </div>;
 }

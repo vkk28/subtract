@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CommandResponse, ErrorPayload, ResolverCommand } from '@subtract/contracts';
+import { ValidationPanel } from './components/ValidationPanel';
 import type { ReviewViewPayload } from '../../../src/application/service.js';
 import type { WorkItem } from '../../../src/application/extensions.js';
 import {
@@ -241,6 +242,7 @@ export function App() {
         if (next) setView(next);
         else {
           const re = await call<ReviewViewPayload>('openReview', { mode: m, reviewId: cur.reviewId, sampleActorId: m === 'SAMPLE' ? actorRef.current : undefined }, m);
+          if(mine!==epoch.current) return {ok:false,stale:true,error:{code:'STALE_REVISION',message:'Review changed.',retryable:true,correlationId:'ui'}};
           if (re.ok) setView(re.data);
         }
         announce(okMessage);
@@ -248,7 +250,8 @@ export function App() {
       }
       if (res.error.code === 'STALE_REVISION') {
         const re = await call<ReviewViewPayload>('openReview', { mode: m, reviewId: cur.reviewId, sampleActorId: m === 'SAMPLE' ? actorRef.current : undefined }, m);
-        if (re.ok) setView(re.data);
+        if(mine!==epoch.current) return {ok:false,stale:true,error:{code:'STALE_REVISION',message:'Review changed.',retryable:true,correlationId:'ui'}};
+          if (re.ok) setView(re.data);
         setError(res.error);
         return { ok: false, error: res.error, stale: true };
       }
@@ -429,7 +432,7 @@ export function App() {
       <main className="main-wrap" id="main-content" tabIndex={-1}>
         <ErrorBanner error={error} onDismiss={() => setError(null)} onRetry={() => void reload()} />
         <Suspense fallback={fallback}>
-          {wizard ? (
+          {!isSample && view?.actorRoles.includes('EVALUATOR') ? <ValidationPanel key={view.reviewId}/> : wizard ? (
             <SetupWizard
               hostIssueKey={hostIssueKey}
               onCancel={() => setWizard(false)}

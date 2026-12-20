@@ -6,6 +6,10 @@ import {
   ExitParallelInputSchema,
   FindPassageInputSchema,
   ImportWorklogsInputSchema,
+  ListReplacementsInputSchema,
+  ProposeReplacementInputSchema,
+  RecordReplacementObservationInputSchema,
+  StartReplacementInputSchema,
   MyWorkInputSchema,
   PreviewPurgeInputSchema,
   PreviewSourceInputSchema,
@@ -36,10 +40,12 @@ import {
   compile,
   computeBreakEven,
   detectChanges,
+  evaluateReplacement,
   findPassageMatches,
   isWithinLocalWorkingHours,
   prioritizeQuestions,
   previewWordingChange,
+  proposeSourceReplacement,
   resolveOccurrenceDate,
   retirementReport,
   unionCost,
@@ -50,8 +56,9 @@ import { hasRole, requireCoordinator, requireParticipant } from './auth';
 import { assertContextMatchesMode, assertNoSampleIdInLive, resolveEffectiveActor, type TrustedContext } from './context';
 import { AppError, makeOpaqueId } from './errors';
 import { digestCanonical } from './hashing';
+import { scheduledWindow,upcoming,visiblePopulation } from './validation';
 import { resolveAllInstructions } from './instructions';
-import type { NotificationRow, RoutineHeadRow, ServiceDependencies, SharedTaskRow, TrialStore } from './ports';
+import type { NotificationRow, ReplacementRecord, RoutineHeadRow, ServiceDependencies, SharedTaskRow, TrialStore } from './ports';
 import { getPlanningSnapshot } from './snapshots';
 
 /** Protected helpers of the core service exposed to command implementations. */
@@ -262,6 +269,7 @@ export function confirmBinding(kit: ServiceKit, ctx: TrustedContext, raw: unknow
     }
     // Recheck current access, version and fingerprint before accepting.
     const confluenceOn = input.mode === 'SAMPLE' || ctx.capabilities.confluenceConnected;
+    if(!confluenceOn) throw new AppError('CONFLUENCE_UNAVAILABLE','Reconnect Confluence and verify this passage.',{retryable:false});
     if (confluenceOn) {
       const page = await kit.deps.pageSource.getPage({ actorId, pageId: binding.pageId });
       if (!page || page.restricted) throw new AppError('ACCESS_REQUIRED', 'The page is no longer accessible to you.', { retryable: false });
@@ -271,14 +279,14 @@ export function confirmBinding(kit: ServiceKit, ctx: TrustedContext, raw: unknow
         throw new AppError('CONFLICT', 'The page changed since the passage was linked. Review it again before confirming.', { retryable: false, nextAction: 'Select the passage again.' });
       }
       const occurrences = findPassageMatches(page.visibleText, binding.selectedText);
-      if (occurrences.length > 1 && !occurrences.some((o) => o.occurrenceIndex === binding.occurrenceIndex)) {
+      if (!occurrences.some((o) => o.occurrenceIndex === binding.occurrenceIndex)) {
         throw new AppError('CONFLICT', 'The passage is ambiguous on the current page.', { retryable: false });
       }
     }
     if (IN_FORCE.includes(head.state)) {
       throw new AppError('APPROVAL_BLOCKED', 'A change is in force for this cycle. Confirm after it ends so the active instruction is not altered silently.', { retryable: false, nextAction: 'Restore the cycle or wait until it closes.' });
     }
-    const confirmedBy = [...new Set([...binding.history.filter((h) => h.action === 'OWNER_CONFIRMED').map((h) => h.actorId), actorId])];
+    const confirmedBy = [...new Set([...binding.history.slice(binding.history.map(h=>h.action).lastIndexOf('PROPOSED')+1).filter((h) => h.action === 'OWNER_CONFIRMED').map((h) => h.actorId), actorId])];
     const remaining = owners.filter((o) => !confirmedBy.includes(o));
     const history = [...binding.history, { at: nowIso, actorId, action: 'OWNER_CONFIRMED', pageVersion: binding.pageVersion, note: input.note }];
     if (remaining.length > 0) {
@@ -358,7 +366,7 @@ async function loadLiveCandidateConfig(kit: ServiceKit, ctx: TrustedContext, mod
   if (!head) return null;
   const v = await store.getVersion(tenantKey, routineId, head.activeConfigVersion);
   if (!v || !v.config.participants.some((p) => p.actorId === actorId)) return null; // unauthorized => invisible
-  return v.config;
+  try {return (await kit.load(ctx,mode,routineId,actorId)).config;} catch {return null;}
 }
 
 export function proposeSharedLink(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
@@ -388,13 +396,13 @@ export function confirmSharedLink(kit: ServiceKit, ctx: TrustedContext, raw: unk
     const actorId = actorFor(ctx, input.mode, input);
     const { store, tenantKey, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
     requireParticipant(config, actorId);
-    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.taskKey === input.taskKey);
+    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.taskKey === input.taskKey && (r.kind ?? 'SHARED') === 'SHARED');
     const mine = rows.find((r) => r.routineId === config.id && r.stepId === input.stepId);
     if (!mine) throw new AppError('NOT_FOUND', 'Shared task not found.', { retryable: false });
     if (mine.ownerActorId !== actorId) throw new AppError('ACCESS_REQUIRED', 'Only the owner of this task can confirm that it is the same work.', { retryable: false });
     await store.saveSharedTask(tenantKey, { ...mine, status: input.decision === 'CONFIRM' ? 'CONFIRMED' : 'DISMISSED', confirmedBy: actorId, updatedAt: nowIso });
-    const after = (await store.listSharedTasks(tenantKey)).filter((r) => r.taskKey === input.taskKey);
-    const live = after.length > 0 && after.every((r) => r.status === 'CONFIRMED');
+    const after = (await store.listSharedTasks(tenantKey)).filter((r) => r.taskKey === input.taskKey && (r.kind ?? 'SHARED') === 'SHARED');
+    const live = after.length >= 2 && after.every((r) => r.status === 'CONFIRMED');
     return { data: { taskKey: input.taskKey, confirmedByAll: live, pending: after.filter((r) => r.status !== 'CONFIRMED').map((r) => r.ownerActorId) }, meta: meta(0, input.mode, nowIso, cid) };
   });
 }
@@ -406,12 +414,12 @@ export function listSharedTasks(kit: ServiceKit, ctx: TrustedContext, raw: unkno
     await kit.ensureSchema(input.mode);
     const actorId = actorFor(ctx, input.mode, input as { sampleActorId?: string });
     const { store, tenantKey } = kit.resolveStore(ctx, input.mode);
-    const rows = await store.listSharedTasks(tenantKey);
+    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => (r.kind ?? 'SHARED') === 'SHARED');
     const visible: Array<SharedTaskRow & { restricted: boolean }> = [];
     for (const r of rows) {
       const cfg = await loadLiveCandidateConfig(kit, ctx, input.mode, r.routineId, actorId);
       // A routine the caller cannot see is a safe block: no title, owner or step is revealed.
-      visible.push(cfg ? { ...r, restricted: false } : { ...r, restricted: true, label: 'Restricted task', ownerActorId: '', stepId: '' });
+      if(cfg) visible.push({...r,restricted:false});
     }
     return { data: { tasks: visible }, meta: meta(0, input.mode, kit.now(ctx, input.mode), cid) };
   });
@@ -425,28 +433,38 @@ export function getRetirementReport(kit: ServiceKit, ctx: TrustedContext, raw: u
     const { store, tenantKey, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
     requireParticipant(config, actorId);
     const date = resolveOccurrenceDate(input.startDate ?? nowIso.slice(0, 10), config.dayOfWeek);
-    const period = buildPeriodWindow(date, addDaysLocal(date, -7), { zone: config.zone, cutoff: config.cutoff, delivery: config.delivery, closeRule: 'NONE' });
+    const period = buildPeriodWindow(date, addDaysLocal(date, -7), { zone: config.zone, cutoff: config.cutoff, delivery: config.delivery, closeRule: config.closeRule,explicitCloseDates:config.explicitCloseDates });
     const report = retirementReport(config, period, input.stepId);
     if (!report) throw new AppError('NOT_FOUND', 'Step not found.', { retryable: false });
     // Other routines sharing this task: show only what the caller may see; restricted ones are a safe block.
-    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.status === 'CONFIRMED');
+    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => (r.kind ?? 'SHARED') === 'SHARED');
     const keys = rows.filter((r) => r.routineId === config.id && r.stepId === input.stepId).map((r) => r.taskKey);
     const others: Array<{ restricted: boolean; routineTitle?: string; feasible?: boolean; savingsMinutes?: number; blocker?: string | null }> = [];
     let acrossFeasible = report.feasible;
     let total = report.savingsMinutes;
+    const step=config.steps.find(s=>s.id===input.stepId)!;
+    const counted=new Set([config.id]);
     for (const key of keys) {
+      const pair=rows.filter(r=>r.taskKey===key);
+      if(pair.length!==2 || pair.some(r=>r.status!=='CONFIRMED'||r.confirmedBy!==r.ownerActorId)) acrossFeasible=false;
       for (const r of rows.filter((x) => x.taskKey === key && x.routineId !== config.id)) {
         const oc = await loadLiveCandidateConfig(kit, ctx, input.mode, r.routineId, actorId);
         if (!oc) { others.push({ restricted: true }); acrossFeasible = false; continue; }
-        const rep = retirementReport(oc, period, r.stepId);
+        const st=oc.steps.find(s=>s.id===r.stepId);
+        if(!st || st.owner!==r.ownerActorId || st.minutes!==step.minutes || st.isCurrent!==step.isCurrent || oc.zone!==config.zone || oc.dayOfWeek!==config.dayOfWeek || oc.cutoff!==config.cutoff || oc.delivery!==config.delivery){
+          others.push({restricted:true}); acrossFeasible=false;continue;
+        }
+        if(counted.has(oc.id)) continue;
+        counted.add(oc.id);
+        const rep=retirementReport(oc,buildPeriodWindow(date,addDaysLocal(date,-7),oc),st.id);
         if (!rep) { others.push({ restricted: true }); acrossFeasible = false; continue; }
         others.push({ restricted: false, routineTitle: oc.title, feasible: rep.feasible, savingsMinutes: rep.savingsMinutes, blocker: rep.nextBlocker?.label ?? null });
         acrossFeasible = acrossFeasible && rep.feasible;
-        total += rep.savingsMinutes;
+        total += rep.savingsMinutes-(step.isCurrent?step.minutes:0);
       }
     }
     return {
-      data: { report, sharedWith: others, canRetireEverywhere: acrossFeasible && keys.length > 0, totalSavingsMinutes: keys.length ? total : report.savingsMinutes, note: keys.length ? 'A local decision cannot retire another team’s input; every affected routine needs a compatible, current approval and recovery.' : 'This task is not linked to another routine.' },
+      data: { report, sharedWith: others, canRetireEverywhere: acrossFeasible && keys.length > 0, totalSavingsMinutes: keys.length ? (acrossFeasible?total:null) : report.savingsMinutes, note: keys.length ? 'A local decision cannot retire another team’s input; every affected routine needs a compatible, current approval and recovery.' : 'This task is not linked to another routine.' },
       meta: meta(0, input.mode, nowIso, cid),
     };
   });
@@ -454,7 +472,7 @@ export function getRetirementReport(kit: ServiceKit, ctx: TrustedContext, raw: u
 
 export async function sharedUnionPreview(kit: ServiceKit, ctx: TrustedContext, actorId: string, mode: EnvironmentMode, nowIso: string) {
   const { store, tenantKey } = kit.resolveStore(ctx, mode);
-  const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.status === 'CONFIRMED');
+  const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.status === 'CONFIRMED' && (r.kind ?? 'SHARED') === 'SHARED');
   const routines = new Map<string, RoutineConfig>();
   for (const r of rows) {
     if (routines.has(r.routineId)) continue;
@@ -498,6 +516,7 @@ export function getMyWork(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
     const { store, tenantKey } = kit.resolveStore(ctx, input.mode);
     const nowIso = kit.now(ctx, input.mode);
     const items: WorkItem[] = [];
+    const visible=new Map<string,RoutineConfig>();
     for (const head of await store.listHeads(tenantKey)) {
       if (head.environment !== input.mode) continue;
       if (await store.getArchive(tenantKey, head.routineId)) continue;
@@ -505,17 +524,18 @@ export function getMyWork(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
       if (!v) continue;
       const cfg = v.config;
       const me = cfg.participants.find((p) => p.actorId === actorId);
-      if (!me) continue;
+      if (!me || (input.mode==='LIVE' && (me.roles.includes('EVALUATOR') || !await visiblePopulation(kit.deps.workSource,cfg,actorId)))) continue;
       if (input.mode === 'LIVE' && cfg.anchor && cfg.anchor.kind !== 'SAMPLE') {
         const ok = await kit.deps.workSource.canAccessAnchor({ actorId, kind: cfg.anchor.kind, id: cfg.anchor.id }).catch(() => false);
         if (!ok) continue; // revoked source access: nothing from this routine is listed
       }
       const t = head.controlData;
+      visible.set(cfg.id,cfg);
       const base = { routineId: cfg.id, routineTitle: cfg.title };
       const isCoord = hasRole(me, 'COORDINATOR') || cfg.coordinatorId === actorId;
 
       // Questions the actor owns, ordered by value.
-      const win = buildPeriodWindow(nowIso.slice(0, 10), addDaysLocal(nowIso.slice(0, 10), -7), { zone: cfg.zone, cutoff: cfg.cutoff, delivery: cfg.delivery, closeRule: 'NONE' });
+      const win=upcoming(cfg,nowIso);
       for (const q of prioritizeQuestions(cfg, win)) {
         if (q.ownerActorId !== actorId || !(q.mandatory || q.changesRequiredAction)) continue;
         items.push({ ...base, id: `q:${cfg.id}:${q.questionId}`, kind: 'QUESTION', title: q.prompt, why: q.explanation, dueAt: null, urgency: 'ROUTINE', scope: q.scope, destination: 'decisions' });
@@ -557,7 +577,7 @@ export function getMyWork(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
     // Deduplicated change reminders addressed to the actor.
     for (const n of await store.listNotifications(tenantKey, actorId)) {
       if (n.status !== 'OPEN') continue;
-      const rt = (await store.getVersion(tenantKey, n.routineId, (await store.getHead(tenantKey, n.routineId))?.activeConfigVersion ?? 0))?.config;
+      const rt=visible.get(n.routineId);
       if (!rt) continue;
       if (n.urgency === 'ROUTINE' && !isWithinLocalWorkingHours(nowIso, rt.zone)) continue; // respect local time
       items.push({ id: `note:${n.dedupeKey}`, routineId: n.routineId, routineTitle: rt.title, kind: 'CHANGE', title: n.title, why: 'Something changed since the last agreement.', dueAt: n.dueAt, urgency: n.urgency, destination: 'decisions' });
@@ -777,13 +797,26 @@ export function importWorklogs(kit: ServiceKit, ctx: TrustedContext, raw: unknow
     const actorId = actorFor(ctx, input.mode, input);
     const { store, tenantKey, head, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
     requireCoordinator(config, actorId);
+    const window=scheduledWindow(config,input.cycleKey);
+    const seen=new Set((await store.listEffortEntries(tenantKey,config.id)).map(e=>e.sourceKey));
+    let minutes=0;
     let imported = 0;
     let duplicates = 0;
     let restricted = 0;
     for (const m of input.mappings) {
+      if(!config.subjects.some(s=>s.id===m.issueId && (!m.scope||s.scope===m.scope)) && !(await store.listActions(tenantKey,config.id,input.cycleKey)).some(a=>a.externalIssueId===m.issueId && a.status==='VERIFIED'))
+        throw new AppError('ACCESS_REQUIRED','Select a captured issue or a verified task for this cycle.',{retryable:false});
       // Reads run as the signed-in user: restricted worklogs are marked unconfirmed, never trusted silently.
       const logs = await kit.deps.workSource.getWorklogs({ actorId, issueId: m.issueId });
       for (const wl of logs) {
+        const time=Date.parse(wl.startedAt);
+        if(!(time>Date.parse(window.previousCutoff) && time<=Math.min(Date.parse(window.cutoff),Date.parse(nowIso)))) continue;
+        if(wl.restricted){restricted++;continue;}
+        const key='jira-worklog:'+wl.worklogId;
+        if(seen.has(key)){duplicates++;continue;}
+        seen.add(key);
+        minutes+=Math.round(wl.timeSpentSeconds/60);
+        if(input.previewOnly) continue;
         const isNew = await store.saveEffortEntry(tenantKey, {
           id: makeOpaqueId('eff'), routineId: config.id, cycleKey: input.cycleKey, sourceKey: `jira-worklog:${wl.worklogId}`, actorId: wl.authorId, role: m.role, scope: m.scope, phase: m.phase, category: 'OBSERVED', minutes: Math.round(wl.timeSpentSeconds / 60),
           evidenceQuality: wl.restricted ? 'UNCONFIRMED' : 'VERIFIED_WORKLOG', note: wl.restricted ? 'Restricted worklog; confirm with the author' : 'Imported from Jira worklog', recordedAt: wl.startedAt,
@@ -792,8 +825,8 @@ export function importWorklogs(kit: ServiceKit, ctx: TrustedContext, raw: unknow
         if (wl.restricted) restricted++;
       }
     }
-    await kit.audit(store, tenantKey, config.id, head.revision, actorId, 'IMPORT_WORKLOGS', input.cycleKey, '', 'OK', `Imported ${imported} worklog(s)`, cid, nowIso);
-    return { data: { imported, duplicates, restricted }, meta: meta(head.revision, input.mode, nowIso, cid) };
+    if(!input.previewOnly) await kit.audit(store, tenantKey, config.id, head.revision, actorId, 'IMPORT_WORKLOGS', input.cycleKey, '', 'OK', `Imported ${imported} worklog(s)`, cid, nowIso);
+    return { data: { imported, duplicates, restricted, minutes,from:window.previousCutoff,to:window.cutoff }, meta: meta(head.revision, input.mode, nowIso, cid) };
   });
 }
 
@@ -808,6 +841,8 @@ export function getBreakEven(kit: ServiceKit, ctx: TrustedContext, raw: unknown)
     const cal = price({ config, startDate: start, count: input.count });
     const checks = cal.strategies.find((s) => s.strategyId === 'checks-everywhere');
     const manual = config.validationPlan?.manualAlternative?.minutesPerOccurrence ?? [];
+    if((!manual.length && !checks) || !cal.strategies.some(s=>s.strategyId==='original') || cal.periods.some(p=>p.proposedMinutes===null))
+      throw new AppError('VALIDATION_ERROR','A complete comparator is unavailable. Record a manual alternative and check coverage first.',{retryable:false});
     const alt = cal.periods.map((_, i) => (manual.length ? (manual[i] ?? manual[manual.length - 1]!) : (checks?.perPeriodMinutes[i] ?? 0)));
     const orig = cal.strategies.find((s) => s.strategyId === 'original')?.perPeriodMinutes ?? cal.periods.map(() => 0);
     const targeted = cal.periods.map((p) => p.proposedMinutes ?? 0);
@@ -914,3 +949,191 @@ function modeOf(raw: unknown, fallback: EnvironmentMode): EnvironmentMode {
 }
 
 export { resolveAllInstructions, assertNoSampleIdInLive };
+
+/* ───────────────────────── §13 replace the last check at its source ───────────────────────── */
+
+function replacementKey(routineId: string, scope: string): string {
+  return `replace:${routineId}:${scope}`;
+}
+function scopeOwner(config: RoutineConfig, scopeId: string): string | undefined {
+  return config.scopes.find((x) => x.id === scopeId)?.ownerId;
+}
+
+export function proposeReplacement(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
+  const mode = modeOf(raw, 'LIVE');
+  return kit.wrap(ctx, mode, async (cid) => {
+    const input = kit.parse(ProposeReplacementInputSchema, raw);
+    const actorId = actorFor(ctx, input.mode, input);
+    const { config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
+    requireParticipant(config, actorId);
+    const proposal = proposeSourceReplacement(config, input.scope, input.costs);
+    return { data: { proposal, reason: proposal ? null : 'This group has no check that depends on preparation, so there is nothing to replace.' }, meta: meta(0, input.mode, nowIso, cid) };
+  });
+}
+
+export function startReplacement(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
+  const mode = modeOf(raw, 'LIVE');
+  return kit.wrap(ctx, mode, async (cid) => {
+    const input = kit.parse(StartReplacementInputSchema, raw);
+    const actorId = actorFor(ctx, input.mode, input);
+    const { store, tenantKey, head, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
+    const me = requireParticipant(config, actorId);
+    const owner = scopeOwner(config, input.scope);
+    if (!owner) throw new AppError('NOT_FOUND', 'Unknown group.', { retryable: false });
+    if (actorId !== owner && !hasRole(me, 'COORDINATOR')) throw new AppError('ACCESS_REQUIRED', 'Only the group owner or a coordinator can start collecting replacement evidence.', { retryable: false });
+    requireRevision(head, input.expectedRevision);
+    const rule = config.sourceRules.find((r) => r.scope === input.scope && r.origin === 'REQUIRES_STEP');
+    if (!rule) throw new AppError('VALIDATION_ERROR', 'This group has no preparation-dependent source to replace.', { retryable: false });
+    const taskKey = replacementKey(config.id, input.scope);
+    const existing = (await store.listSharedTasks(tenantKey)).find((r) => r.taskKey === taskKey);
+    if (!existing) {
+      const record: ReplacementRecord = { scopeId: input.scope, sourceRuleId: rule.id, previousOrigin: 'REQUIRES_STEP', startedBy: actorId, startedAt: nowIso, observations: [], status: 'COLLECTING' };
+      await store.saveSharedTask(tenantKey, { taskKey, routineId: config.id, stepId: rule.id, status: 'SUGGESTED', confirmedBy: null, ownerActorId: owner, label: `Record ${rule.field} at commitment`, updatedAt: nowIso, kind: 'REPLACEMENT', replacement: record });
+    }
+    await kit.audit(store, tenantKey, config.id, head.revision, actorId, 'START_REPLACEMENT', input.scope, 'Started collecting evidence from a replacement source', 'OK', `Collecting ${rule.field}`, cid, nowIso);
+    return { data: { taskKey }, meta: meta(head.revision, input.mode, nowIso, cid, ['recordReplacementObservation']) };
+  });
+}
+
+export function recordReplacementObservation(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
+  const mode = modeOf(raw, 'LIVE');
+  return kit.wrap(ctx, mode, async (cid) => {
+    const input = kit.parse(RecordReplacementObservationInputSchema, raw);
+    const actorId = actorFor(ctx, input.mode, input);
+    const { store, tenantKey, head, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
+    const me = requireParticipant(config, actorId);
+    const owner = scopeOwner(config, input.scope);
+    if (!owner) throw new AppError('NOT_FOUND', 'Unknown group.', { retryable: false });
+    if (actorId !== owner && !hasRole(me, 'COORDINATOR')) throw new AppError('ACCESS_REQUIRED', 'Only the group owner or a coordinator can record replacement evidence.', { retryable: false });
+    requireRevision(head, input.expectedRevision);
+    const taskKey = replacementKey(config.id, input.scope);
+    const row = (await store.listSharedTasks(tenantKey)).find((r) => r.taskKey === taskKey && r.kind === 'REPLACEMENT');
+    if (!row?.replacement) throw new AppError('NOT_FOUND', 'Start collecting evidence for this group first.', { retryable: false });
+    const rec = row.replacement;
+    const window=scheduledWindow(config,input.periodKey);
+    const invalid=(message:string)=>new AppError('VALIDATION_ERROR',message,{retryable:false});
+    if(Date.parse(window.cutoff)>Date.parse(nowIso)) throw invalid('Wait until the occurrence has closed.');
+    const observations=[...rec.observations];
+    const last=observations.at(-1);
+    if(input.confirmIfQualified){
+      if(rec.appliedAt) throw invalid('This source has already been confirmed.');
+      if(actorId!==owner) throw new AppError('ACCESS_REQUIRED','Only the owner can confirm.',{retryable:false});
+      if(Date.parse(nowIso)>=Date.parse(scheduledWindow(config,addDaysLocal(window.key,7)).cutoff) || last?.periodKey!==window.key || !last.evidence || last.preparationRan ||
+          observations.slice(-4).some(o=>!o.evidence) || evaluateReplacement(observations).status!=='QUALIFIED')
+        throw invalid('Select the independently reviewed monitored date. Confirmation cannot add evidence.');
+    } else {
+      if(last && window.key<=last.periodKey) throw invalid('Use a distinct, later occurrence.');
+      let evidence:(typeof observations)[number]['evidence'];
+      const positive=input.origin==='AT_COMMITMENT';
+      if(positive){
+        if(!input.beforePreparation) throw invalid('A late change cannot be a commitment-time observation.');
+        const snapshot=(await store.listSnapshots(tenantKey,config.id)).find(s=>s.completeness==='COMPLETE' &&
+          Date.parse(s.createdAt)>=Date.parse(window.cutoff) && s.periodSpecs.some(p=>p.key===window.key && p.populationConfirmed && p.completeness==='COMPLETE'));
+        const rule=config.sourceRules.find(r=>r.id===rec.sourceRuleId);
+        if(!snapshot || !rule || Date.parse(window.previousCutoff)<Date.parse(rec.startedAt)) throw invalid('Capture a complete week after monitoring begins.');
+        const ids=new Set(config.subjects.filter(s=>s.scope===input.scope).map(s=>s.id));
+        const changes=snapshot.events.filter(e=>ids.has(e.subjectId) && e.field===rule.field && e.source==='jira' &&
+          Date.parse(e.observableAt)>Date.parse(window.previousCutoff) && Date.parse(e.observableAt)<=Date.parse(window.cutoff));
+        const run=(await store.listRuns(tenantKey,config.id)).find(r=>r.snapshotDigest===snapshot.digest && r.routineVersion===config.version &&
+          r.frozen && r.independent && !r.hypothetical && r.evaluatedBy && r.evaluatedBy!==owner && r.comparison?.allOverallPass &&
+          r.replayResult.periods.some(p=>p.periodKey===window.key && p.evidenceComplete));
+        if(!run || !changes.length || changes.some(e=>!e.authorId || e.derivedFromEventId || e.oldValue===e.newValue ||
+          Date.parse(e.observableAt)>=Date.parse(window.cutoff)-86400000))
+          throw invalid('An independently reviewed Jira change at least a day before cutoff is required. Keep the check.');
+        evidence={snapshotDigest:snapshot.digest,eventIds:changes.map(e=>e.id),runId:run.runId};
+        if(!input.preparationRan){
+          const cycle=(await store.listCycleRecords(tenantKey,config.id)).find(c=>c.cycleKey===window.key && c.disposition==='COMPLETED');
+          const t=cycle?.controlData;
+          if((!rec.appliedAt && evaluateReplacement(observations).status!=='READY_FOR_MONITORED_CYCLE') || !cycle || !t ||
+            t.routineVersion!==config.version || !t.manualFallbackInstruction || !t.recoveryOwnerId || t.modeByScope[input.scope] !== (rec.appliedAt?'SKIP':'CHECK') ||
+            t.restoredScopes.includes(input.scope) || !t.signatures.length || !t.signatures.every(s=>s.signedBy===s.requiredActorId && !s.withdrawnAt && s.planHash===cycle.planHash))
+            throw invalid('Complete an approved check-only cycle with fallback after three reviewed weeks.');
+          evidence.cycleRevision=cycle.revision;
+        }
+      }
+      observations.push({periodKey:window.key,recordedAt:nowIso,origin:input.origin,beforePreparation:positive,preparationRan:input.preparationRan,evidence});
+    }
+    const evaluation = evaluateReplacement(observations);
+    const wasApplied = Boolean(rec.appliedAt);
+    let nextRecord: ReplacementRecord = { ...rec, observations, status: evaluation.status };
+    let published: { head: typeof head; config: RoutineConfig } | null = null;
+    const ruleIdx = config.sourceRules.findIndex((r) => r.id === rec.sourceRuleId);
+    if (ruleIdx < 0) throw new AppError('NOT_FOUND', 'The source rule no longer exists.', { retryable: false });
+    if (evaluation.status === 'QUALIFIED' && !wasApplied && input.confirmIfQualified) {
+      // Only the accountable owner can change the origin that authorizes a reduction.
+      if (actorId !== owner) throw new AppError('ACCESS_REQUIRED', 'Only the accountable owner can confirm the new origin.', { retryable: false, nextAction: `Ask ${owner} to confirm.` });
+      const rules = config.sourceRules.map((r, i) => (i === ruleIdx ? { ...r, origin: 'INDEPENDENT' as const, confirmed: true, confirmedBy: actorId, confirmedAt: nowIso, sourceReference: 'Recorded at the point of commitment (replacement evidence qualified)' } : r));
+      published = await kit.publish({ store, tenantKey, head, draft: { ...config, version: config.version + 1, sourceRules: rules }, actorId, nowIso, reason: `Confirmed ${config.sourceRules[ruleIdx]!.field} is now recorded independently of preparation`, correlationId: cid, operation: 'APPLY_REPLACEMENT', expectedRevision: input.expectedRevision, changedScope: input.scope, summary: 'Replacement source qualified; owner confirmed.' });
+      nextRecord = { ...nextRecord, appliedAt: nowIso };
+    } else if (evaluation.status === 'REOPENED' && wasApplied) {
+      published=await reopenSource(kit,tenantKey,head,config,rec,actorId,nowIso,cid);
+      nextRecord = { ...nextRecord, appliedAt: undefined };
+    }
+    await store.saveSharedTask(tenantKey, { ...row, replacement: nextRecord, status: nextRecord.appliedAt ? 'CONFIRMED' : 'SUGGESTED', confirmedBy: nextRecord.appliedAt ? actorId : null, updatedAt: nowIso });
+    return { data: { evaluation, applied: Boolean(nextRecord.appliedAt), reopened: evaluation.status === 'REOPENED', revision: (published?.head ?? head).revision }, meta: meta((published?.head ?? head).revision, input.mode, nowIso, cid) };
+  });
+}
+
+export function listReplacements(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
+  const mode = modeOf(raw, 'LIVE');
+  return kit.wrap(ctx, mode, async (cid) => {
+    const input = kit.parse(ListReplacementsInputSchema, raw);
+    const actorId = actorFor(ctx, input.mode, input);
+    const { store, tenantKey, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
+    requireParticipant(config, actorId);
+    const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.kind === 'REPLACEMENT' && r.routineId === config.id);
+    const items = rows.map((r) => ({ taskKey: r.taskKey, scope: r.replacement!.scopeId, label: r.label, startedAt: r.replacement!.startedAt, applied: Boolean(r.replacement!.appliedAt), observations: r.replacement!.observations, evaluation: evaluateReplacement(r.replacement!.observations) }));
+    return { data: { replacements: items }, meta: meta(0, input.mode, nowIso, cid) };
+  });
+}
+
+async function reopenSource(kit:ServiceKit,tenantKey:string,head:RoutineHeadRow,config:RoutineConfig,rec:ReplacementRecord,actorId:string,nowIso:string,cid:string){
+  const store=kit.deps.store;
+  const scope=rec.scopeId;
+  const ruleIdx=config.sourceRules.findIndex(r=>r.id===rec.sourceRuleId);
+  if(ruleIdx<0) throw new AppError('NOT_FOUND','Missing source rule.',{retryable:false});
+  // Safety changes take effect immediately: the dependency is open again and affected work returns to the original.
+  const t = head.controlData;
+  const rules = config.sourceRules.map((r, i) => (i === ruleIdx ? { ...r, origin: rec.previousOrigin, confirmed: false, confirmedBy: undefined, confirmedAt: undefined } : r));
+  let nextState: TrialState = head.state;
+  let nextControl: TrialControlData | null = t;
+  if (t && (head.state === 'ACTIVE' || head.state === 'EVALUATING' || head.state === 'RECOVERING')) {
+    nextState = 'RECOVERING';
+    nextControl = { ...t, instructionsValid: t.instructionsValid, instructionsRevokedScopes: [...new Set([...t.instructionsRevokedScopes, scope])], restoredScopes: [...new Set([...t.restoredScopes, scope])], recoveryReason: 'The replacement source stopped arriving or changed origin.', recoveryLog: [...t.recoveryLog, { scope: scope, fact: 'INSTRUCTION_REVOKED' as const, at: nowIso, by: actorId, reason: 'Replacement source reopened' }], instructionAcks: t.instructionAcks.map((a) => (!a.scope || a.scope === scope ? { ...a, revokedAt: a.revokedAt ?? nowIso } : a)) };
+  } else if (t && ['AWAITING_APPROVAL', 'STAGING', 'PARALLEL'].includes(head.state)) {
+    nextState = 'NEEDS_REVIEW';
+    nextControl = { ...t, instructionsValid: false, blockReasons: [...t.blockReasons, 'A replacement source no longer qualifies; approvals are invalid.'] };
+  }
+  return kit.publish({ store, tenantKey, head, draft: { ...config, version: config.version + 1, sourceRules: rules }, actorId, nowIso, reason: 'Replacement source reopened the dependency', correlationId: cid, operation: 'REOPEN_REPLACEMENT', expectedRevision: head.revision, nextState, nextControl, changedScope: scope, summary: 'Dependency reopened; affected group returns to original work.' });
+}
+
+// A missed observation must revoke authority even if no participant opens the app.
+export async function sweepReplacements(kit:ServiceKit,tenantKey:string){
+  const {store,clock}=kit.deps;
+  const nowIso=clock.now();
+  for(const row of await store.listSharedTasks(tenantKey)){
+    const rec=row.replacement;
+    if(row.kind!=='REPLACEMENT' || !rec?.appliedAt) continue;
+    const head=await store.getHead(tenantKey,row.routineId);
+    if(!head || head.environment!=='LIVE' || await store.getArchive(tenantKey,row.routineId)) continue;
+    const config=(await store.getVersion(tenantKey,row.routineId,head.activeConfigVersion))?.config;
+    if(!config) continue;
+    const last=rec.observations.at(-1);
+    const due=last?.evidence ? scheduledWindow(config,addDaysLocal(last.periodKey,7)) : upcoming(config,nowIso);
+    // Allow reconciliation until delivery only when a fresh early Jira edit exists.
+    if(last?.evidence && Date.parse(nowIso)<Date.parse(due.cutoff)) continue;
+    if(last?.evidence && Date.parse(nowIso)<Date.parse(due.deliveryDeadline)){
+      const snapshot=(await store.listSnapshots(tenantKey,config.id))[0];
+      const field=config.sourceRules.find(r=>r.id===rec.sourceRuleId)?.field;
+      if(snapshot?.completeness==='COMPLETE' && snapshot.events.some(e=>e.field===field && e.authorId &&
+        config.subjects.some(s=>s.id===e.subjectId && s.scope===rec.scopeId) && e.source==='jira' &&
+        Date.parse(e.observableAt)>Date.parse(due.previousCutoff) && Date.parse(e.observableAt)<Date.parse(due.cutoff)-86400000)) continue;
+    }
+    const rule=config.sourceRules.find(r=>r.id===rec.sourceRuleId);
+    if(rule?.origin==='INDEPENDENT') await reopenSource(kit,tenantKey,head,config,rec,'system:scheduler',nowIso,makeOpaqueId('reopen'));
+    const owner=scopeOwner(config,rec.scopeId) ?? config.coordinatorId;
+    await store.claimNotification(tenantKey,{dedupeKey:digestCanonical([row.taskKey,due.key,owner]),routineId:config.id,recipientId:owner,kind:'SOURCE_MISSING',urgency:'URGENT',status:'OPEN',title:'Resume original work. The replacement source lacks reviewed evidence for '+due.key+'.',dueAt:due.cutoff,createdAt:nowIso,updatedAt:nowIso});
+    const missing={periodKey:due.key,origin:'MISSING' as const,preparationRan:false,beforePreparation:false,recordedAt:nowIso};
+    await store.saveSharedTask(tenantKey,{...row,status:'SUGGESTED',confirmedBy:null,updatedAt:nowIso,replacement:{...rec,appliedAt:undefined,status:'REOPENED',observations:[...rec.observations,missing]}});
+  }
+}

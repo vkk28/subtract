@@ -207,7 +207,7 @@ export function buildCommercialBundle(opts: BuildCommercialOptions = {}): Commer
     {
       actorId: SAMPLE_ACTORS.coordinator.actorId,
       displayName: SAMPLE_ACTORS.coordinator.displayName,
-      roles: ['COORDINATOR', 'EVALUATOR'] as const,
+      roles: ['COORDINATOR'] as const,
       scopes: [...regions],
       disclosureLevel: 'SHARED_SUMMARY' as const,
       available: true,

@@ -598,3 +598,132 @@ function digestShort(s: string): string {
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
   return h.toString(36);
 }
+
+/* ───────────────────────── Replace the last check at its source (§13) ───────────────────────── */
+export interface ReplacementCostAssumptions {
+  /** Expected number of recorded date changes per occurrence. */
+  expectedChangesPerOccurrence: number;
+  /** Minutes to record one change in Jira at the point of commitment. */
+  minutesPerRecordedChange: number;
+  /** Minutes per occurrence spent correcting or re-entering records that were missed. */
+  correctionMinutesPerOccurrence: number;
+  /** Minutes per occurrence a producer spends confirming a quiet week (no changes recorded). */
+  quietWeekMinutes: number;
+  /** Fraction of occurrences with no change, 0..1. */
+  quietWeekShare: number;
+}
+
+export interface ReplacementProposal {
+  scopeId: string;
+  checkStepId: string;
+  checkLabel: string;
+  checkMinutes: number;
+  sourceRuleId: string;
+  field: string;
+  /** Smallest evidence change that makes the check unnecessary. */
+  evidenceChange: string;
+  incrementalMinutesPerOccurrence: number;
+  netMinutesPerOccurrence: number;
+  /** Positive when the replacement is cheaper than the check. */
+  cheaperThanCheck: boolean;
+  /** True when recording at the point of commitment also keeps Jira current. */
+  alsoKeepsJiraCurrent: boolean;
+  explanation: string;
+  qualification: string[];
+}
+
+/** For one group's remaining check, explain the smallest evidence change that would remove it and what it costs. */
+export function proposeSourceReplacement(
+  config: RoutineConfig,
+  scopeId: string,
+  costs: ReplacementCostAssumptions,
+): ReplacementProposal | null {
+  const scope = config.scopes.find((s) => s.id === scopeId);
+  if (!scope) return null;
+  const rule = config.sourceRules.find((r) => r.scope === scopeId && r.origin === 'REQUIRES_STEP');
+  if (!rule) return null; // nothing depends on preparation: no check exists to replace
+  const check = config.steps.find((s) => s.scope === scopeId && s.kind === 'CHECK' && s.available);
+  if (!check) return null;
+  const changes = Math.max(0, costs.expectedChangesPerOccurrence);
+  const quiet = Math.min(1, Math.max(0, costs.quietWeekShare));
+  const incremental = Math.round(changes * costs.minutesPerRecordedChange + costs.correctionMinutesPerOccurrence + quiet * costs.quietWeekMinutes);
+  const net = check.minutes - incremental;
+  const keepsCurrent = config.requirements.some((r) => /jira|record|current/i.test(`${r.label} ${r.use}`));
+  return {
+    scopeId,
+    checkStepId: check.id,
+    checkLabel: check.label,
+    checkMinutes: check.minutes,
+    sourceRuleId: rule.id,
+    field: rule.field,
+    evidenceChange: `Record each change to ${rule.field} in Jira at the moment it is promised to the customer, not while preparing the report.`,
+    incrementalMinutesPerOccurrence: incremental,
+    netMinutesPerOccurrence: net,
+    cheaperThanCheck: net > 0,
+    alsoKeepsJiraCurrent: keepsCurrent,
+    explanation:
+      net > 0
+        ? `Recording at commitment costs about ${incremental} min per occurrence including corrections and quiet weeks, against ${check.minutes} min for the check. It saves about ${net} min per occurrence once it qualifies.`
+        : net === 0
+          ? `Recording at commitment costs about as much as the ${check.minutes}-minute check, so it is a tie. Keep the check unless the practice has another benefit.`
+          : `Recording at commitment would cost about ${incremental} min per occurrence, more than the ${check.minutes}-minute check. Keep the check.`,
+    qualification: [
+      'Collect at least 3 occurrences while the original work continues, each with the change recorded at commitment, before preparation started.',
+      'Then run one separately approved, monitored cycle without preparation and confirm the change still arrives with fallback in place.',
+      'The accountable owner confirms the new origin. A historical correlation alone never qualifies it.',
+    ],
+  };
+}
+
+export type ReplacementStatus = 'COLLECTING' | 'READY_FOR_MONITORED_CYCLE' | 'QUALIFIED' | 'REOPENED';
+export interface ReplacementObservation {
+  evidence?: { snapshotDigest:string; eventIds:string[]; runId:string; cycleRevision?:number };
+  periodKey: string;
+  recordedAt: string;
+  origin: 'AT_COMMITMENT' | 'DURING_PREPARATION' | 'MISSING';
+  /** True when the change was recorded before preparation for that occurrence began. */
+  beforePreparation: boolean;
+  /** True when preparation ran for the occurrence (parallel phase). False in the monitored cycle. */
+  preparationRan: boolean;
+}
+export interface ReplacementEvaluation {
+  status: ReplacementStatus;
+  independentPeriods: number;
+  monitoredConfirmed: boolean;
+  reasons: string[];
+}
+const REQUIRED_INDEPENDENT_PERIODS = 3;
+
+/** Qualifies a replacement only from observed timing and origin. Later contrary evidence reopens it. */
+export function evaluateReplacement(observations: ReadonlyArray<ReplacementObservation>): ReplacementEvaluation {
+  const sorted = [...observations].sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+  const qualifies = (o: ReplacementObservation) => o.origin === 'AT_COMMITMENT' && o.beforePreparation;
+  const reasons: string[] = [];
+  let periods = new Set<string>();
+  let monitored = false;
+  let qualifiedOnce = false;
+  let reopened = false;
+  for (const o of sorted) {
+    if (!qualifies(o)) {
+      if (qualifiedOnce) {
+        reopened = true;
+        reasons.push(`${o.periodKey}: ${o.origin === 'MISSING' ? 'the expected record did not arrive' : 'the change was recorded during preparation or after it'}. The dependency is open again.`);
+        periods = new Set();
+        monitored = false;
+        qualifiedOnce = false;
+      } else {
+        reasons.push(`${o.periodKey}: not counted because the change was not recorded at commitment before preparation.`);
+      }
+      continue;
+    }
+    if (reopened) reopened = false;
+    if (o.preparationRan) periods.add(o.periodKey);
+    else monitored = true;
+    if (periods.size >= REQUIRED_INDEPENDENT_PERIODS && monitored) qualifiedOnce = true;
+  }
+  const status: ReplacementStatus = reopened ? 'REOPENED' : qualifiedOnce ? 'QUALIFIED' : periods.size >= REQUIRED_INDEPENDENT_PERIODS ? 'READY_FOR_MONITORED_CYCLE' : 'COLLECTING';
+  if (status === 'COLLECTING') reasons.push(`${periods.size} of ${REQUIRED_INDEPENDENT_PERIODS} occurrences with the change recorded at commitment.`);
+  if (status === 'READY_FOR_MONITORED_CYCLE') reasons.push('Enough parallel occurrences. A monitored cycle without preparation is still needed.');
+  if (status === 'QUALIFIED') reasons.push('Timing and origin verified in parallel and in a monitored cycle.');
+  return { status, independentPeriods: periods.size, monitoredConfirmed: monitored, reasons };
+}

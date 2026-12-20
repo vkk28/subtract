@@ -25,6 +25,7 @@ export interface ImpactInput {
   predictedCases: ReadonlyArray<CasePair>;
   evidenceComplete: boolean;
   /** Number of completed (closed) trial cycles comparable to the baseline. */
+  independentlyVerifiedCycles?: string[];
   completedComparableCycles?: number;
   /** Cycles that were expired, restored, aborted or are still open (kept visible, never hidden). */
   incompleteCycles?: number;
@@ -202,6 +203,11 @@ export function computeImpact(input: ImpactInput): ImpactSummary {
   }
   for (const r of input.unresolvedWorkReasons ?? []) withhold(r, 'Resolve the data-quality issue and re-run validation.');
 
+  const observed=input.effortEntries.filter(e=>e.category==='OBSERVED');
+  const cohort=(baseline:boolean)=>new Set(observed.filter(e=>(e.phase==='BASELINE_ESTIMATE')===baseline).map(e=>JSON.stringify([e.routineId,e.cycleKey,e.actorId])));
+  const before=cohort(true), after=cohort(false);
+  if(before.size!==after.size || [...before].some(k=>!after.has(k)) || observed.some(e=>!input.independentlyVerifiedCycles?.includes(e.cycleKey) || e.evidenceQuality!=='VERIFIED_WORKLOG') || acknowledgedOnTimeCount!==expMap.size)
+    withhold('The people, dates, verified effort or independent outcomes do not match.', 'Match the baseline and completed cycle to the same participants and resolve outstanding actions.');
   const verifiedSavingsWithheld = withheldReasons.length > 0;
   const verifiedNet =
     verifiedSavingsWithheld || observedBaselineCostMinutes === null || observedTrialCostMinutes === null
@@ -221,7 +227,7 @@ export function computeImpact(input: ImpactInput): ImpactSummary {
     rawNetTimeReturnedMinutes: rawNet,
     rawIncrementOverManualMinutes: rawInc,
     verifiedNetTimeReturnedMinutes: verifiedNet,
-    verifiedIncrementOverManualMinutes: verifiedSavingsWithheld || rawInc === null ? null : rawInc,
+    verifiedIncrementOverManualMinutes: null,
     verifiedSavingsWithheld,
     withheldReasons,
     resolutionSteps,

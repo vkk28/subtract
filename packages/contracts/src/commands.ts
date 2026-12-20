@@ -242,6 +242,7 @@ export const ReadRunInputSchema = z.object({
 });
 
 export const SealReferenceInputSchema = z.object({
+  runId: OpaqueIdSchema,
   commandId: OpaqueIdSchema,
   reviewId: OpaqueIdSchema,
   mode: EnvironmentModeSchema.default('SAMPLE'),
@@ -291,6 +292,7 @@ export const StageTrialInputSchema = MutationEnvelopeSchema.extend({
   reviewId: OpaqueIdSchema,
   mode: EnvironmentModeSchema.default('SAMPLE'),
   planHash: z.string().min(1),
+  previewId: OpaqueIdSchema.optional(),
   reviewedEffectKeys: z.array(OpaqueIdSchema).optional(),
   previewOnly: z.boolean().default(false),
   sampleActorId: OpaqueIdSchema.optional(),

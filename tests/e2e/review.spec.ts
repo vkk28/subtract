@@ -22,6 +22,32 @@ test.describe('workspace', () => {
     await expect(page.locator('main')).not.toContainText(/\/rest\/api|sha256/i);
   });
 
+  test('Harbor: the shortcut drops it and the West check recovers it', async ({ page }) => {
+    await open(page);
+    await page.getByTestId('nav-decisions').click();
+    await expect(page.getByTestId('plan-current')).toContainText('5 h 30 min');
+    await expect(page.getByTestId('plan-cheapest')).toContainText('45 min');
+    await expect(page.getByTestId('plan-smallest')).toContainText('1 h');
+    await page.getByTestId('plan-cheapest').click();
+    const cons = page.getByTestId('consequence');
+    await expect(cons).toContainText('drops Harbor');
+    await expect(cons).toContainText('from 2026-12-11 to 2026-12-18');
+    await page.getByTestId('plan-smallest').click();
+    await expect(cons).toContainText('Recovered by a check');
+    await expect(cons).toContainText('does not update the date in Jira');
+  });
+
+  test('rapid scenario switching shows only the last choice', async ({ page }) => {
+    await open(page);
+    const sel = page.locator('#sample-scenario-select');
+    await sel.selectOption('hr');
+    await sel.selectOption('commercial');
+    await sel.selectOption('hr');
+    await expect(page.locator('.brand__sub')).toContainText(/equipment/i);
+    await page.waitForTimeout(800);
+    await expect(page.locator('.brand__sub')).toContainText(/equipment/i);
+  });
+
   test('HR sample works as a transfer case', async ({ page }) => {
     await open(page);
     await page.locator('#sample-scenario-select').selectOption('hr');
@@ -72,8 +98,8 @@ test.describe('workspace', () => {
     await open(a);
     await open(b);
     await a.getByRole('button', { name: 'Advance the sample clock by 1 hour' }).click();
-    await expect(a.getByTestId('sample-clock')).toContainText('12:30');
-    await expect(b.getByTestId('sample-clock')).toContainText('11:30');
+    await expect(a.getByTestId('sample-clock')).toContainText('15:30');
+    await expect(b.getByTestId('sample-clock')).toContainText('14:30');
   });
 });
 
@@ -98,6 +124,46 @@ test.describe('responsive', () => {
 });
 
 test.describe('accessibility', () => {
+  for (const surface of ['issuePanel', 'contextMenu', 'automationConfig']) {
+    test(`${surface} surface has no axe violations`, async ({ page }) => {
+      await page.goto(`/?surface=${surface}`);
+      await page.waitForTimeout(1500);
+      const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+      expect(r.violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+    });
+  }
+
+  for (const theme of ['light', 'dark'] as const) {
+    for (const tab of ['What if', 'Wording', 'Validation', 'Shared work', 'Sources', 'People & settings']) {
+      test(`decision tab "${tab}" has no axe violations (${theme})`, async ({ page }) => {
+        await open(page, `?theme=${theme}`);
+        await page.getByTestId('nav-decisions').click();
+        await page.getByRole('tab', { name: tab }).click();
+        await page.waitForTimeout(600);
+        const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+        expect(r.violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+      });
+    }
+  }
+
+  test('"I still use this" dialog traps focus, restores it and passes axe', async ({ page }) => {
+    await open(page);
+    await page.getByTestId('nav-decisions').click();
+    const opener = page.getByTestId('still-use-btn');
+    await opener.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    const r = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa']).analyze();
+    expect(r.violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+    for (let i = 0; i < 10; i++) {
+      await page.keyboard.press('Tab');
+      expect(await dialog.evaluate((d) => d.contains((d.ownerDocument as { activeElement: unknown }).activeElement as never))).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+  });
+
   for (const theme of ['light', 'dark'] as const) {
     for (const d of ['work', 'decisions', 'trials']) {
       test(`${d} has no axe violations (${theme})`, async ({ page }) => {
@@ -109,4 +175,27 @@ test.describe('accessibility', () => {
       });
     }
   }
+});
+
+test('A09 compares the same four dates and exposes the change in break-even', async ({page})=>{
+  await page.setViewportSize({width:1280,height:820});
+  await open(page);
+  await page.getByTestId('nav-decisions').click();
+  const horizon=page.getByTestId('horizon');
+  for(const value of ['22 h','9 h 25 min','8 h 10 min','2026-11-06','2026-11-27']) await expect(horizon).toContainText(value);
+  const cons=page.getByTestId('consequence');
+  await expect(cons).toContainText('drops Harbor');
+  if(process.env.SUBTRACT_CAPTURE){
+    await page.getByTestId('decision-screen').screenshot({path:'docs/images/decision-screen.png'});
+    await cons.screenshot({path:'docs/images/harbor-dropped.png'});
+  }
+  await cons.getByRole('button',{name:/Add West check/}).click();
+  await expect(cons).toContainText('Recovered by a check');
+  await page.getByTestId('nav-trials').click();
+  await expect(page.locator('#tr-date')).toHaveValue('2026-12-11');
+  await page.getByRole('tab',{name:'Results'}).click();
+  await expect(page.getByTestId('break-even-note')).toContainText('Saves 1 h 15 min');
+  await page.locator('#be-s').fill('90');
+  await expect(page.getByTestId('break-even-note')).toContainText('Costs 15 min more');
+  if(process.env.SUBTRACT_CAPTURE) await page.getByTestId('break-even').screenshot({path:'docs/images/break-even.png'});
 });

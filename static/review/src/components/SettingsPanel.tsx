@@ -46,7 +46,7 @@ export function SettingsPanel({ onPurged }: { onPurged: () => void }) {
 
       <section className="card" aria-labelledby="pp-h">
         <h2 id="pp-h" className="card__title">People</h2>
-        <table className="table-wrap" style={{ width: '100%' }}>
+        <table className="data-table" style={{ width: '100%' }}>
           <caption className="sr-only">People and roles</caption>
           <thead><tr><th scope="col">Person</th><th scope="col">Roles</th><th scope="col">Groups</th></tr></thead>
           <tbody>{cfg.participants.map((p) => <tr key={p.actorId}><th scope="row">{p.displayName}</th><td>{p.roles.map((r) => r.toLowerCase()).join(', ')}</td><td>{p.scopes.map((s) => cfg.scopes.find((x) => x.id === s)?.label ?? s).join(', ') || '—'}</td></tr>)}</tbody>

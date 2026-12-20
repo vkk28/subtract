@@ -1,4 +1,5 @@
-import { AutomationModeInputSchema, type AutomationMode } from '@subtract/contracts';
+import { authorityCurrent,visiblePopulation } from './validation';
+import { ENGINE_VERSION, AutomationModeInputSchema, type AutomationMode } from '@subtract/contracts';
 import { resolveOccurrenceDate } from '@subtract/engine';
 import type { TrustedContext } from './context';
 import { resolveInstruction } from './instructions';
@@ -68,11 +69,15 @@ export async function handleCheckAutomationMode(
         const ok = await deps.workSource.canAccessAnchor({ actorId, kind: config.anchor.kind, id: config.anchor.id }).catch(() => false);
         if (!ok) return failSafe(GENERIC_REASON);
       }
+      const actor=config.participants.find(p=>p.actorId===actorId);
+      if(!actor || actor.roles.includes('EVALUATOR') || (!actor.roles.some(r=>['COORDINATOR','BACKUP','RECIPIENT'].includes(r)) && !actor.scopes.includes(region))) return failSafe(GENERIC_REASON);
+      if(!head.controlData || !await authorityCurrent(store,ctx.installationId,config,head.controlData,nowIso,ENGINE_VERSION) || !await visiblePopulation(deps.workSource,config,actorId)) return failSafe(GENERIC_REASON);
       if (!config.scopes.some((s) => s.id === region)) return failSafe(GENERIC_REASON);
     }
 
     // An occurrence given as any date resolves to its scheduled occurrence in the routine's calendar.
     const occurrence = parsed.data.occurrence ? resolveOccurrenceDate(parsed.data.occurrence, config.dayOfWeek) : undefined;
+
     const stored = head.controlData ? await store.listActions(ctx.installationId, reviewId, head.controlData.cycleKey) : [];
     const resolved = resolveInstruction({ head, config, scope: region, occurrence, nowIso, storedActions: stored });
     return {

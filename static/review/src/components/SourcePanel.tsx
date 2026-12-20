@@ -26,6 +26,7 @@ export function SourcePanel() {
   const [res, setRes] = useState<CaptureResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [end,setEnd]=useState('');
   const [weeks, setWeeks] = useState(1);
   const [worklogs, setWorklogs] = useState(false);
   const cancelled = useRef(false);
@@ -41,7 +42,7 @@ export function SourcePanel() {
       <section className="card"><h2 className="card__title">Sources</h2><p className="muted">The sample uses synthetic history. Install SUBTRACT on your Jira site to capture real history.</p></section>
     );
   }
-  const periodKey = view.periods[view.periods.length - 1]!.localDate;
+  const periodKey = end || view.trial?.cycleKey || view.nextOccurrence;
 
   const drive = async (first: CaptureResult | null) => {
     cancelled.current = false;
@@ -88,6 +89,7 @@ export function SourcePanel() {
         </div>
       </div>
       <div className="grid-2">
+        <div className="field"><label htmlFor="cap-end">Final occurrence</label><input id="cap-end" className="input" type="date" value={periodKey} onChange={e=>setEnd(e.target.value)}/></div>
         <div className="field"><label htmlFor="cap-weeks">Weeks of history</label><input id="cap-weeks" type="number" min={1} max={26} className="input num" value={weeks} onChange={(e) => setWeeks(Math.min(26, Math.max(1, Number(e.target.value) || 1)))} /></div>
         <label className="row" style={{ gap: 6, alignSelf: 'end' }}><input type="checkbox" checked={worklogs} onChange={(e) => setWorklogs(e.target.checked)} /> Also import worklogs (for outcome accounting)</label>
       </div>

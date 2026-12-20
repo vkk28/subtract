@@ -119,6 +119,7 @@ export function resolveInstruction(params: {
   if (params.occurrence && params.occurrence !== trial.cycleKey) {
     return unverified(scope, 'WRONG_OCCURRENCE', `The approved change covers ${trial.cycleKey} only; do the original work for ${params.occurrence}.`, nowIso, trial);
   }
+  if (!trial.parallelPassed || (head.environment==='LIVE' && !trial.parallelRunId)) return unverified(scope,'STALE_PLAN','Independent validation is missing.',nowIso);
   if (!trial.planHash || trial.planHash !== head.planHash) {
     return unverified(scope, 'STALE_PLAN', 'The approved plan no longer matches the routine; do the original work until it is re-approved.', nowIso, trial);
   }
@@ -144,7 +145,8 @@ export function resolveInstruction(params: {
   const staged = (params.storedActions && params.storedActions.length > 0 ? params.storedActions : trial.actionIntents).filter(
     (a) => a.kind === 'STAGE_REVIEW_TASK' || a.kind === 'STAGE_CHECK_TASK',
   );
-  if (staged.length === 0 || staged.some((a) => a.status !== 'VERIFIED')) {
+  const requiredChecks=Object.keys(trial.modeByScope).filter(k=>trial.modeByScope[k]==='CHECK');
+  if (!staged.some(a=>a.kind==='STAGE_REVIEW_TASK') || requiredChecks.some(k=>!staged.some(a=>a.kind==='STAGE_CHECK_TASK' && a.scope===k)) || staged.some((a) => a.status !== 'VERIFIED')) {
     return unverified(scope, 'UNVERIFIED_REPLACEMENT', 'A replacement task is not verified in Jira yet; do the original work.', nowIso, trial);
   }
   const sharedFailures = params.sharedFailureScopes ?? scopesAffectedByFailedSteps(config, trial);

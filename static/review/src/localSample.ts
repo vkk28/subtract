@@ -50,7 +50,7 @@ export class LocalSampleBridge {
   constructor() {
     this.namespace = getOrCreateTesterNamespace();
     let initialJson: string | null = null;
-    let initialClock = '2026-12-04T11:30:00Z';
+    let initialClock = '2026-12-04T14:30:00Z';
     try {
       initialJson = window.localStorage.getItem(STORE_PREFIX + this.namespace);
       initialClock = window.localStorage.getItem(CLOCK_PREFIX + this.namespace) ?? initialClock;
@@ -172,7 +172,7 @@ export class LocalSampleBridge {
       try {
         window.localStorage.setItem(
           CLOCK_PREFIX + this.namespace,
-          scenario === 'hr' ? '2026-11-09T10:00:00Z' : '2026-12-04T11:30:00Z',
+          scenario === 'hr' ? '2026-11-09T10:00:00Z' : '2026-12-04T14:30:00Z',
         );
       } catch {
         // ignore

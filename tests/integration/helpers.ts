@@ -92,6 +92,12 @@ export async function seedLiveRoutine(
   const rawJson = JSON.stringify(bundle.config).replace(/sample:actor:[a-z-]+/g, (m) => mapA(m));
   const cfg = JSON.parse(rawJson) as typeof bundle.config;
   cfg.id = routineId;
+  cfg.validationPlan={
+    expectedPeriodKeys:bundle.periods.slice(0,6).map(p=>p.key), heldOutPeriodKeys:['2026-11-27'],
+    recordedBy:coordinatorId, recordedAt:'2026-10-01T00:00:00Z',actionTypes:['blocked','moved'],
+    recipients:['user-acct'],evidenceRequirements:'Confirm status and promised date',
+    manualAlternative:{label:'Regional checks',minutesPerOccurrence:[85,85,85,310],recordedBy:coordinatorId,recordedAt:'2026-10-01T00:00:00Z'}
+  };
   cfg.sourceProjectKeys = ['OPS'];
   cfg.sourceProjectIds = ['10000'];
   cfg.targetProjectKey = 'OPS';
@@ -165,13 +171,32 @@ export async function signAllSlots(
 /** Proposes, signs and (optionally) stages + activates a one-cycle trial for 2026-12-04. */
 export async function activateTrial(h: LiveHarness, reviewId: string, installationId = 'inst-1', coordinatorId = 'user-coord') {
   const coord = makeLiveCtx(installationId, coordinatorId);
-  const prop = await h.service.proposeTrial(coord, { commandId: `p-${reviewId}`, expectedRevision: (await h.store.getHead(installationId, reviewId))!.revision, reviewId, mode: 'LIVE', cycleKey: '2026-12-04' });
+  const prop = await h.service.proposeTrial(coord, { parallelRunId:await passValidation(h,reviewId,installationId,coordinatorId), commandId: `p-${reviewId}`, expectedRevision: (await h.store.getHead(installationId, reviewId))!.revision, reviewId, mode: 'LIVE', cycleKey: '2026-12-04' });
   if (!prop.ok || !prop.data.trial) throw new Error(`propose failed: ${prop.ok ? 'no trial' : prop.error.message}`);
   const planHash = prop.data.trial.planHash;
   const rev = await signAllSlots(h, reviewId, installationId, prop.data.revision, prop.data.trial);
-  const st = await h.service.stageTrial(coord, { commandId: `st-${reviewId}`, expectedRevision: rev, reviewId, mode: 'LIVE', planHash });
+  const st = await h.service.stageTrial(coord, { ...await stagePreview(h,reviewId,rev,planHash,installationId,coordinatorId), commandId: `st-${reviewId}`, expectedRevision: rev, reviewId, mode: 'LIVE', planHash });
   if (!st.ok || !('revision' in st.data)) throw new Error(`stage failed: ${st.ok ? '' : st.error.message}`);
   const act = await h.service.activateTrial(coord, { commandId: `act-${reviewId}`, expectedRevision: st.data.revision, reviewId, mode: 'LIVE', planHash });
   if (!act.ok) throw new Error(`activate failed: ${act.error.message}`);
   return { planHash, revision: act.data.revision, view: act.data };
+}
+
+export async function passValidation(h:LiveHarness,reviewId:string,installationId='inst-1',coordinatorId='user-coord'){
+  const base={reviewId,mode:'LIVE'};
+  const frozen=await h.service.rehearse(makeLiveCtx(installationId,coordinatorId),{...base,freezeRun:true});
+  if(!frozen.ok || !frozen.data.frozenRunId) throw Error(frozen.ok?'Missing run':frozen.error.message);
+  const runId=frozen.data.frozenRunId;
+  const evaluator=makeLiveCtx(installationId,'user-eval');
+  const entries=buildCommercialReference({routineId:reviewId,sealedBy:'user-eval'}).entries.slice(0,7);
+  const seal=await h.service.sealReference(evaluator,{...base,commandId:'seal-'+reviewId,runId,entries});
+  if(!seal.ok) throw Error(seal.error.message);
+  const score=await h.service.evaluateRun(evaluator,{...base,commandId:'score-'+reviewId,runId,referenceSetId:seal.data.referenceSetId});
+  if(!score.ok || !score.data.comparison.allOverallPass) throw Error(score.ok?JSON.stringify(score.data.comparison.periods.filter(p=>!p.overallPass)):score.error.message);
+  return runId;
+}
+export async function stagePreview(h:LiveHarness,reviewId:string,expectedRevision:number,planHash:string,installationId='inst-1',coordinatorId='user-coord'){
+  const result=await h.service.stageTrial(makeLiveCtx(installationId,coordinatorId),{commandId:'preview-'+reviewId,mode:'LIVE',reviewId,expectedRevision,planHash,previewOnly:true});
+  if(!result.ok || !('preview' in result.data)) throw Error(result.ok?'No preview':result.error.message);
+  return {previewId:result.data.previewId,reviewedEffectKeys:result.data.preview.map(p=>p.effectKey)};
 }

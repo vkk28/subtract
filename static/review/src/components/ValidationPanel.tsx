@@ -6,6 +6,7 @@ import { useActions } from './actions.js';
 /** Independent validation as a first-class workflow: agree the test, freeze predictions, record the reference, compare. */
 export function ValidationPanel() {
   const { view, run, busy, isSample } = useActions();
+  const [picked,setPicked]=useState('');
   const [expected, setExpected] = useState('');
   const [heldOut, setHeldOut] = useState('');
   const [evidence, setEvidence] = useState('');
@@ -21,9 +22,10 @@ export function ValidationPanel() {
   const isEval = view.actorRoles.includes('EVALUATOR');
   const plan = cfg.validationPlan;
   const frozen = view.runs.filter((r) => r.frozen);
+  const runId=picked || frozen[0]?.runId;
   const inParallel = view.state === 'PARALLEL';
   const cellKey = (p: string, o: string) => `${p}::${o}`;
-  const periodKeys = view.periods.map((p) => p.key);
+  const periodKeys = plan ? [...plan.expectedPeriodKeys,...plan.heldOutPeriodKeys] : view.periods.map((p) => p.key);
   const obligations = cfg.obligations.filter((o) => o.includeInListComparison);
   const incompleteCells = periodKeys.flatMap((p) => obligations.map((o) => ({ p, o: o.id }))).filter(({ p, o }) => (refDraft[cellKey(p, o)]?.size ?? 0) === 0 && !confirmedEmpty[cellKey(p, o)]);
 
@@ -43,7 +45,7 @@ export function ValidationPanel() {
   const seal = async () => {
     setErr(null);
     const entries = periodKeys.map((p) => ({ periodKey: p, expectedByObligation: Object.fromEntries(obligations.map((o) => [o.id, [...(refDraft[cellKey(p, o.id)] ?? [])]])) }));
-    const r = await run('sealReference', { entries }, 'Reference sealed.');
+    const r = await run('sealReference', { entries,runId }, 'Reference sealed.');
     if (r.ok) setMsg('Your answers are sealed. Predictions can now be compared.');
     else if (!r.stale) setErr(r.error.message);
   };
@@ -86,6 +88,7 @@ export function ValidationPanel() {
         {inParallel && isCoord ? <button type="button" className="btn btn--sm" style={{ marginLeft: 8 }} disabled={busy} onClick={() => void run('exitParallel', { reason: 'Leaving parallel validation' }, 'Left validation. Runs and evidence are kept.')}>Leave validation without restoring</button> : null}
       </section>
 
+      {frozen.length>0?<label>Frozen study<select className="select" value={runId} onChange={e=>{setPicked(e.target.value);setRefDraft({});setConfirmedEmpty({});}}>{frozen.map((r,i)=><option key={r.runId} value={r.runId}>{i+1} · {formatIsoShort(r.createdAt)}</option>)}</select></label>:null}
       <section className="card" aria-labelledby="vp-3">
         <h3 id="vp-3" className="card__title">3 · Record the reference (independent evaluator)</h3>
         {!isEval ? <p className="muted">Only a designated evaluator records the reference. Missing entries count as incomplete.</p> : (
@@ -115,7 +118,7 @@ export function ValidationPanel() {
                   </tr>))}</tbody>
               </table>
             </div>
-            <button type="button" className="btn btn--primary btn--sm section-gap" disabled={busy || incompleteCells.length > 0} onClick={() => void seal()}>Seal reference</button>
+            <button type="button" className="btn btn--primary btn--sm section-gap" disabled={busy || !runId || incompleteCells.length > 0} onClick={() => void seal()}>Seal reference</button>
             {incompleteCells.length > 0 ? <span className="muted"> {incompleteCells.length} cell(s) still need a list or an explicit “nothing needed action”.</span> : null}
           </>
         )}
@@ -124,7 +127,7 @@ export function ValidationPanel() {
       <section className="card" aria-labelledby="vp-4">
         <h3 id="vp-4" className="card__title">4 · Compare and history</h3>
         {view.runs.length === 0 ? <p className="muted">No runs yet.</p> : (
-          <table className="table-wrap" style={{ width: '100%' }} data-testid="run-history">
+          <table className="data-table" style={{ width: '100%' }} data-testid="run-history">
             <caption className="sr-only">Validation history</caption>
             <thead><tr><th scope="col">When</th><th scope="col">Plan</th><th scope="col">Frozen</th><th scope="col">Lists matching</th><th scope="col">Result</th><th scope="col"><span className="sr-only">Action</span></th></tr></thead>
             <tbody>{view.runs.map((r) => (
@@ -134,12 +137,12 @@ export function ValidationPanel() {
                 <td>{r.frozen ? 'Yes' : 'No'}{r.hypothetical ? ' · hypothetical' : ''}</td>
                 <td className="num">{r.matchingListPeriods !== undefined ? `${r.matchingListPeriods}/${r.totalPeriods}` : 'Not scored'}</td>
                 <td>{r.matchingListPeriods === undefined ? 'Waiting for a reference' : <RunResult run={r} />}</td>
-                <td>{isEval && r.frozen ? <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void run('evaluateRun', { runId: r.runId }, 'Run scored against the sealed reference.')}>{r.matchingListPeriods === undefined ? 'Score' : 'Score again'}</button> : null}</td>
+                <td>{isEval && r.frozen && r.matchingListPeriods===undefined ? <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void run('evaluateRun', { runId: r.runId }, 'Run scored against the sealed reference.')}>{r.matchingListPeriods === undefined ? 'Score' : 'Score again'}</button> : null}</td>
               </tr>))}</tbody>
           </table>
         )}
         {frozen.length > 0 && inParallel && isCoord ? (
-          <div className="row section-gap"><button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => void run('completeParallel', { runId: frozen[0]!.runId }, 'Validation recorded for this cycle.')}>Use the latest scored run for this cycle</button></div>
+          <div className="row section-gap"><button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => void run('completeParallel', { runId }, 'Validation recorded for this cycle.')}>Use the selected scored run for this cycle</button></div>
         ) : null}
       </section>
     </div>

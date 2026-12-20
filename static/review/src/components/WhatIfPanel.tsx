@@ -95,7 +95,7 @@ export function WhatIfPanel() {
           </div>
         </div>
         {dirty && !pending && shown.calendarPricing ? (
-          <table className="table-wrap section-gap" style={{ width: '100%' }}>
+          <table className="data-table section-gap" style={{ width: '100%' }}>
             <caption className="sr-only">Cost by occurrence: saved plan compared with the unsaved scenario</caption>
             <thead><tr><th scope="col">Occurrence</th><th scope="col">Saved</th><th scope="col">Scenario</th><th scope="col">Change</th></tr></thead>
             <tbody>{shown.calendarPricing.periods.map((p, i) => (
@@ -133,7 +133,7 @@ export function WhatIfPanel() {
 
       <section className="card" aria-labelledby="wi-steps">
         <h3 id="wi-steps" className="card__title">Work and who is available</h3>
-        <table className="table-wrap" style={{ width: '100%' }}>
+        <table className="data-table" style={{ width: '100%' }}>
           <caption className="sr-only">Minutes and availability per step</caption>
           <thead><tr><th scope="col">Step</th><th scope="col">Owner</th><th scope="col">Minutes</th><th scope="col">Available</th></tr></thead>
           <tbody>{cfg.steps.map((s) => (

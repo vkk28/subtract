@@ -1,3 +1,4 @@
+import { stagePreview, passValidation } from '../integration/helpers';
 import { describe, expect, it } from 'vitest';
 import { choose, compile, replay, replayPolicy, score } from '@subtract/engine';
 import { buildCommercialBundle } from '@subtract/fixtures';
@@ -348,7 +349,7 @@ describe('R07 · Opening by issue resolves membership and authorization', () => 
 describe('R09 · Concurrent staging and follow-ups create each effect exactly once', () => {
   async function toSigned(h: LiveHarness, id: string) {
     await seedLiveRoutine(h, id, 'inst-1');
-    const prop = await h.service.proposeTrial(coord, { commandId: `p-${id}`, expectedRevision: 1, reviewId: id, mode: 'LIVE', cycleKey: '2026-12-04' });
+    const prop = await h.service.proposeTrial(coord, { parallelRunId:await passValidation(h,id),commandId: `p-${id}`, expectedRevision: 1, reviewId: id, mode: 'LIVE', cycleKey: '2026-12-04' });
     if (!prop.ok || !prop.data.trial) throw new Error('propose');
     const rev = await signAllSlots(h, id, 'inst-1', prop.data.revision, prop.data.trial);
     return { rev, planHash: prop.data.trial.planHash };
@@ -357,10 +358,11 @@ describe('R09 · Concurrent staging and follow-ups create each effect exactly on
   it('two stageTrial calls with different command IDs and the same revision create exactly two issues', async () => {
     const h = await createLiveHarness();
     const { rev, planHash } = await toSigned(h, 'r09');
+    const preview=await stagePreview(h,'r09',rev,planHash);
     const before = h.jira.createCallCount;
     const [a, b] = await Promise.all([
-      h.service.stageTrial(coord, { commandId: 'sa', expectedRevision: rev, reviewId: 'r09', mode: 'LIVE', planHash }),
-      h.service.stageTrial(coord, { commandId: 'sb', expectedRevision: rev, reviewId: 'r09', mode: 'LIVE', planHash }),
+      h.service.stageTrial(coord, { ...preview, commandId: 'sa', expectedRevision: rev, reviewId: 'r09', mode: 'LIVE', planHash }),
+      h.service.stageTrial(coord, { ...preview, commandId: 'sb', expectedRevision: rev, reviewId: 'r09', mode: 'LIVE', planHash }),
     ]);
     expect([a, b].some((r) => r.ok)).toBe(true);
     expect(h.jira.createCallCount - before).toBe(2);
@@ -372,8 +374,11 @@ describe('R09 · Concurrent staging and follow-ups create each effect exactly on
   });
 
   it('follow-ups: concurrent commits, a crash after creation and a retry create one issue; a failed link blocks; a changed assignee is rejected before writing', async () => {
-    const h = await createLiveHarness();
+    const h = await createLiveHarness({nowIso:'2026-12-04T14:30:00Z'});
     await seedLiveRoutine(h, 'r09b', 'inst-1');
+    const source=(await h.store.listSnapshots('inst-1','r09b'))[0]!;
+    const changes=[ev('maple','PROJ-101','2026-12-10','2026-12-20','2026-12-04T10:00:00Z',5001),ev('oak','PROJ-103','2026-12-15','2026-12-23','2026-12-04T10:01:00Z',5002)];
+    await h.store.saveSnapshot('inst-1',{...source,events:[...source.events,...changes],digest:digestCanonical([...source.events,...changes])});
     const { planHash } = await activateTrial(h, 'r09b');
     h.jira.addIssue({ id: 'PROJ-104', key: 'OPS-104', projectKey: 'OPS', summary: 'Harbor', status: 'Green', assigneeId: null, labels: [], links: [], fields: {} });
     let head = await h.store.getHead('inst-1', 'r09b');
@@ -388,7 +393,7 @@ describe('R09 · Concurrent staging and follow-ups create each effect exactly on
     expect(h.jira.createCallCount - before).toBe(1);
     head = await h.store.getHead('inst-1', 'r09b');
     const c3 = await commit('f3', head!.revision);
-    expect(c3.ok).toBe(true);
+    expect(c3.ok).toBe(false);
     expect(h.jira.createCallCount - before).toBe(1);
     const rec = await h.store.getActionByEffectKey('inst-1', eff);
     expect(rec?.externalIssueId).toBeTruthy();

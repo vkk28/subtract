@@ -463,7 +463,7 @@ export class ForgeSqlTrialStore implements TrialStore {
     for (const entry of ref.entries) {
       for (const [obId, ids] of Object.entries(entry.expectedByObligation)) {
         await this.exec.update(
-          `REPLACE INTO reference_case (
+          `INSERT INTO reference_case (
             installation_id, reference_set_id, routine_id, period_key, obligation_id,
             expected_ids_json, adjudicated_by, adjudicated_at, notes
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,

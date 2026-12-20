@@ -42,7 +42,7 @@ export function WordingPanel({ bindingId: fixedBinding, defaultStart }: { bindin
   const start = defaultStart ?? view.periods[view.periods.length - 1]?.localDate ?? view.now.slice(0, 10);
   const schedule: RequirementSchedule = { kind, anchorDate: anchor || undefined, dates: dates.split(',').map((d) => d.trim()).filter(Boolean), exceptDates: [] };
   const owners = binding ? [...new Set(binding.requirementIds.map((id) => cfg.requirements.find((r) => r.id === id)?.ownerActorId ?? cfg.requirements.find((r) => r.id === id)?.recipientActorId).filter((x): x is string => Boolean(x)))] : [];
-  const iAmOwner = owners.includes(view.actorId);
+  const iAmOwner = owners.includes(view.actorId) || binding?.ownerActorId===view.actorId;
 
   const doPreview = async () => {
     setErr(null);
@@ -75,6 +75,16 @@ export function WordingPanel({ bindingId: fixedBinding, defaultStart }: { bindin
 
   return (
     <div className="stack" style={{ gap: 16 }} data-testid="wording-panel">
+      {!isSample && <>
+        {cfg.discoveryLinks.filter(l=>l.status==='SUGGESTED' && l.ownerActorId===view.actorId).map(l=>
+          <DiscoveredUse key={l.id} id={l.id} title={l.toTitle}/>)}
+        {view.actorRoles.includes('COORDINATOR') && <div className="row">
+          <button className="btn" disabled={busy} onClick={async()=>{
+            const check=await run('recheckBindings',{},'Page versions checked.');
+            if(check.ok) await run('detectChanges',{},'Changes checked. New reminders are in My work.');
+          }}>Check page versions and notify affected owners</button>
+        </div>}
+      </>}
       <section className="card" aria-labelledby="wd-h">
         <h2 id="wd-h" className="card__title">What does this sentence cost?</h2>
         <p className="card__subtitle">Pick the exact passage and the requirements it governs. Nothing is changed in the document or in Jira by this preview.</p>
@@ -136,7 +146,7 @@ export function WordingPanel({ bindingId: fixedBinding, defaultStart }: { bindin
           <h3 id="wd-res" className="card__title">Both schedules</h3>
           {preview.confidence === 'PARTIAL' ? <div className="callout callout--warn">Related work discovery was partial. This answer may be missing consumers.</div> : null}
           {preview.zeroDifference ? <div className="callout callout--success"><strong>No difference.</strong> This wording costs the same on every date, so the change is safe to make for effort.</div> : null}
-          <table className="table-wrap" style={{ width: '100%' }}>
+          <table className="data-table" style={{ width: '100%' }}>
             <caption className="sr-only">Effort per occurrence under today’s wording and the new wording</caption>
             <thead><tr><th scope="col">Occurrence</th><th scope="col">Today</th><th scope="col">New wording</th><th scope="col">Change</th></tr></thead>
             <tbody>{preview.rows.map((r) => (
@@ -172,4 +182,33 @@ export function WordingPanel({ bindingId: fixedBinding, defaultStart }: { bindin
       ) : null}
     </div>
   );
+}
+
+function DiscoveredUse({id,title}:{id:string;title:string}) {
+  const {view,run,busy}=useActions();
+  const [target,setTarget]=useState('');
+  if(!view) return null;
+  const save=(decision:'BINDING_WEEKLY'|'BINDING_CLOSE_ONLY'|'DISMISS')=>{
+    const create=target.startsWith('new/');
+    return run('confirmUse',{discoveryLinkId:id,decision,
+      mapToRequirementIds:decision==='DISMISS'||create?[]:[target.slice(4)],
+      createForGroups:decision!=='DISMISS'&&create?[target.slice(4)]:undefined},
+      decision==='DISMISS'?'Suggested use dismissed.':'Your requirement was saved. Check the revised calendar.');
+  };
+  return <section className="card">
+    <h2 className="card__title">Does {title} need this report?</h2>
+    <label className="field">Choose the requirement you own or add full detail for one group
+      <select className="input" value={target} onChange={e=>setTarget(e.target.value)}>
+        <option value="">Choose a requirement</option>
+        {view.config.requirements.filter(r=>(r.ownerActorId ?? r.recipientActorId)===view.actorId).map(r=>
+          <option key={r.id} value={'req/'+r.id}>{r.label}</option>)}
+        {view.config.scopes.map(s=><option key={s.id} value={'new/'+s.id}>New full detail for {s.label}</option>)}
+      </select>
+    </label>
+    <div className="row">
+      <button className="btn" disabled={busy||!target} onClick={()=>void save('BINDING_WEEKLY')}>Require every week</button>
+      <button className="btn" disabled={busy||!target} onClick={()=>void save('BINDING_CLOSE_ONLY')}>Require at close only</button>
+      <button className="btn" disabled={busy} onClick={()=>void save('DISMISS')}>Dismiss suggestion</button>
+    </div>
+  </section>;
 }

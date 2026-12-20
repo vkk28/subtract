@@ -8,6 +8,7 @@ function normalizeActionInputs(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object') return raw;
   const o = { ...(raw as Record<string, unknown>) };
   for (const k of Object.keys(o)) if (o[k] === '' || o[k] === null) delete o[k];
+  if (typeof o.requirementIds === 'string') o.requirementIds = o.requirementIds.split(',').map(id=>id.trim()).filter(Boolean);
   if (typeof o.dates === 'string') o.dates = o.dates.split(',').map((d) => d.trim()).filter(Boolean);
   if (typeof o.cadence === 'string') o.cadence = o.cadence.trim().toUpperCase().replace(/[\s-]+/g, '_');
   return o;

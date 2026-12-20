@@ -103,21 +103,19 @@ describe('§9 independent validation workflow', () => {
     const hidden = await h.service.readRun(evalCtx, { reviewId: 'v1', mode: 'LIVE', runId });
     expect(hidden.ok && hidden.data.replayResult.periods).toEqual([]);
 
-    // The coordinator seals and scores alone: a score exists but it cannot certify independence.
+    // Neither sealing nor scoring is available to the coordinator.
     const { buildCommercialReference } = await import('@subtract/fixtures/reference');
     const entries = buildCommercialReference({ routineId: 'v1', sealedBy: 'user-coord' }).entries;
-    await h.service.sealReference(coord, { commandId: 'seal1', reviewId: 'v1', mode: 'LIVE', entries });
+    expect((await h.service.sealReference(coord, { commandId: 'seal1', reviewId: 'v1', mode: 'LIVE', runId, entries:entries.slice(0,7) })).ok).toBe(false);
     const solo = await h.service.evaluateRun(coord, { commandId: 'ev1', reviewId: 'v1', mode: 'LIVE', runId });
-    if (!solo.ok) throw new Error(solo.error.message);
-    expect(solo.data.comparison.allOverallPass).toBe(true);
-    expect(solo.data.independent).toBe(false);
+    expect(solo.ok).toBe(false);
     const head = await h.store.getHead('inst-1', 'v1');
     const refused = await h.service.proposeTrial(coord, { commandId: 'p1', expectedRevision: head!.revision, reviewId: 'v1', mode: 'LIVE', cycleKey: '2026-12-04', parallelRunId: runId });
     expect(refused.ok).toBe(false);
     if (!refused.ok) expect(refused.error.code).toBe('APPROVAL_BLOCKED');
 
     // A distinct evaluator seals and scores: now it qualifies.
-    const sealed = await h.service.sealReference(evalCtx, { commandId: 'seal2', reviewId: 'v1', mode: 'LIVE', entries: buildCommercialReference({ routineId: 'v1', sealedBy: 'user-eval' }).entries });
+    const sealed = await h.service.sealReference(evalCtx, { commandId: 'seal2', runId, reviewId: 'v1', mode: 'LIVE', entries: buildCommercialReference({ routineId: 'v1', sealedBy: 'user-eval' }).entries.slice(0,7) });
     if (!sealed.ok) throw new Error(sealed.error.message);
     const ok = await h.service.evaluateRun(evalCtx, { commandId: 'ev2', reviewId: 'v1', mode: 'LIVE', runId, referenceSetId: sealed.data.referenceSetId });
     expect(ok.ok && ok.data.independent).toBe(true);
@@ -241,9 +239,12 @@ describe('§14 follow-up and My work', () => {
     await activateTrial(h, 'gate');
     // West later reports it cannot verify; the latest whole-group answer supersedes the earlier confirmation.
     await h.store.saveResponse('inst-1', 'gate', { id: 'resp-late-west', periodKey: '2026-12-04', scope: 'west', expectedRespondent: 'user-west', submittedBy: 'user-west', kind: 'CANNOT_VERIFY', subjectIds: [], coveredThrough: '2026-12-04T14:10:00Z', submittedAt: '2026-12-04T14:10:00Z', sourceEvidenceAt: null, evidencePointer: '', isFixtureDefault: false, confirmation: 'GROUP_CONFIRMED', reviewedSubjectIds: [] });
-    h.clock.setIso('2026-12-04T15:05:00Z');
+    h.clock.setIso('2026-12-04T14:45:00Z');
     const sweep = await runOverdueRecoverySweep(h.deps);
     expect(sweep.flagged).toBe(1);
+    expect((await runOverdueRecoverySweep(h.deps)).flagged).toBe(0);
+    const alerts=await h.store.listNotifications('inst-1','user-west');
+    expect(alerts.filter(n=>n.kind==='CHECK_MISSING')).toHaveLength(1);
     // Only West (the CHECK group) reverts; North still has its verified SKIP… until expiry.
     h.clock.setIso('2026-12-04T15:06:00Z');
     expect((await handleCheckAutomationMode(h.deps, coord, { reviewId: 'gate', region: 'west' })).mode).toBe('FULL');

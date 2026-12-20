@@ -1,3 +1,4 @@
+import { digestCanonical } from './hashing';
 import { getPlanningSnapshot } from './snapshots';
 import type { AuditEvent, TrialState } from '@subtract/contracts';
 import { choose, compile, replay } from '@subtract/engine';
@@ -122,7 +123,7 @@ export async function runOverdueRecoverySweep(
   for (const head of dueHeads) {
     const trial = head.controlData;
     if (!trial) continue;
-    const isActivePhase = (['ACTIVE', 'EVALUATING', 'STAGING', 'AWAITING_APPROVAL', 'RECOVERING'] as TrialState[]).includes(
+    const isActivePhase = (['PARALLEL','REVIEWING_OUTCOME','ACTIVE', 'EVALUATING', 'STAGING', 'AWAITING_APPROVAL', 'RECOVERING'] as TrialState[]).includes(
       head.state,
     );
     if (!isActivePhase) continue;
@@ -180,7 +181,7 @@ export async function runOverdueRecoverySweep(
     }
 
     // If check gate passed while ACTIVE and required responses are missing, transition to RECOVERING.
-    if (head.state === 'ACTIVE' && Date.parse(trial.latestFallbackStart) <= nowMs) {
+    if (head.state === 'ACTIVE' && Date.parse(trial.checkGateAt) <= nowMs) {
       const responses = (await deps.store.listResponses(head.installationId, head.routineId, trial.cycleKey)).filter((r) => !r.submittedAt || Date.parse(r.submittedAt) <= nowMs);
       const requiredScopes = Object.entries(trial.modeByScope)
         .filter(([, m]) => m === 'CHECK')
@@ -192,7 +193,7 @@ export async function runOverdueRecoverySweep(
         const mine = responses.filter((x) => x.scope === scope && x.confirmation !== 'ITEM_DRAFT').sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));
         const latest = mine[mine.length - 1];
         if (!latest || latest.kind === 'PENDING' || latest.kind === 'CANNOT_VERIFY') return true;
-        return Date.parse(latest.coveredThrough ?? '') < Date.parse(trial.periodWindow.cutoff);
+        return !(Date.parse(latest.coveredThrough ?? '') >= Date.parse(trial.periodWindow.cutoff));
       });
       if (missingScopes.length > 0) {
         // Independent groups keep their approved instruction; only the groups that failed their gate revert.
@@ -205,9 +206,9 @@ export async function runOverdueRecoverySweep(
           restoredScopes: [...new Set([...trial.restoredScopes, ...missingScopes])],
           recoveryLog: [
             ...trial.recoveryLog,
-            ...missingScopes.map((sc) => ({ scope: sc, fact: 'INSTRUCTION_REVOKED' as const, at: nowIso, by: 'system:scheduler', reason: `No confirmed answer by ${trial.latestFallbackStart}` })),
+            ...missingScopes.map((sc) => ({ scope: sc, fact: 'INSTRUCTION_REVOKED' as const, at: nowIso, by: 'system:scheduler', reason: `No confirmed answer by ${trial.checkGateAt}` })),
           ],
-          recoveryReason: `Recovery gate (${trial.latestFallbackStart}) reached without a confirmed answer for: ${missingScopes.join(', ')}.`,
+          recoveryReason: `Recovery gate (${trial.checkGateAt}) reached without a confirmed answer for: ${missingScopes.join(', ')}.`,
           escalated: true,
           escalationReason: 'The fallback gate passed without verification; contact the backup owner immediately.',
         };
@@ -224,7 +225,21 @@ export async function runOverdueRecoverySweep(
           nextDueAt: trial.expiresAt,
           updatedAt: nowIso,
         });
-        if (res.updated) flagged++;
+        if (res.updated) {
+          flagged++;
+          const cfg=(await deps.store.getVersion(head.installationId,head.routineId,head.activeConfigVersion))?.config;
+          for(const scope of missingScopes){
+            const group=cfg?.scopes.find(s=>s.id===scope);
+            for(const recipientId of new Set([group?.ownerId ?? head.coordinatorId,trial.recoveryOwnerId])){
+              await deps.store.claimNotification(head.installationId,{
+                dedupeKey:digestCanonical([head.routineId,trial.cycleKey,scope,'CHECK_MISSING',recipientId]),
+                recipientId,routineId:head.routineId,kind:'CHECK_MISSING',urgency:'URGENT',status:'OPEN',
+                title:'Resume original work for '+(group?.label ?? scope)+' and confirm with the backup. The check is overdue.',
+                dueAt:trial.latestFallbackStart,createdAt:nowIso,updatedAt:nowIso,
+              });
+            }
+          }
+        }
       }
     }
   }

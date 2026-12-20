@@ -17,7 +17,7 @@ import type {
   TrialControlData,
   TrialState,
 } from '@subtract/contracts';
-import type { ComparisonResult, PlanResult, ReplayResult } from '@subtract/engine';
+import type { ComparisonResult, PlanResult, ReplacementObservation, ReplacementStatus, ReplayResult } from '@subtract/engine';
 import type { SchemaStatus } from '../db/migrations/runner';
 
 export interface Clock {
@@ -74,6 +74,8 @@ export interface SnapshotPayload {
 }
 
 export interface RunRecord {
+  policyHash?: string;
+  population?: Record<string,string[]>;
   runId: string;
   installationId: string;
   routineId: string;
@@ -136,6 +138,20 @@ export interface SharedTaskRow {
   ownerActorId: string;
   label: string;
   updatedAt: string;
+  /** Defaults to SHARED. REPLACEMENT rows track evidence that could replace a check at its source. */
+  kind?: 'SHARED' | 'REPLACEMENT';
+  replacement?: ReplacementRecord;
+}
+
+export interface ReplacementRecord {
+  scopeId: string;
+  sourceRuleId: string;
+  previousOrigin: 'REQUIRES_STEP' | 'UNKNOWN' | 'INDEPENDENT';
+  startedBy: string;
+  startedAt: string;
+  observations: ReplacementObservation[];
+  status: ReplacementStatus;
+  appliedAt?: string;
 }
 
 export interface NotificationRow {
