@@ -742,6 +742,19 @@ table.data-table th {
   background: var(--sub-bg-sunken);
 }
 
+table.data-table td.num,
+table.data-table th.num {
+  text-align: right;
+}
+table.data-table caption:not(.sr-only) {
+  text-align: left;
+}
+@media (max-width: 480px) {
+  table.data-table {
+    display: block;
+    overflow-x: auto;
+  }
+}
 table.data-table tr.is-highlight td {
   background: var(--sub-brand-bg);
 }
@@ -1102,3 +1115,9 @@ details.disclosure > summary {
     scroll-behavior: auto !important;
   }
 }
+
+.horizon { display:flex; flex-wrap:wrap; align-items:center; gap:6px 20px; padding-top:12px; font-size:13px; font-variant-numeric:tabular-nums; }
+.horizon span:first-child { margin-right:auto; }
+.decision-lead { margin:4px 0; font-weight:600; }
+[data-testid="decision-screen"] .card { padding:14px 18px; }
+[data-testid="decision-screen"] select { font:inherit; color:inherit; background:transparent; border:1px solid currentColor; border-radius:4px; padding:3px; }

@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { createInMemoryMigrationDriver, runMigrations } from '../../src/db/migrations/runner.js';
 import { MIGRATIONS } from '../../src/db/migrations/index.js';
 import { processQueueJob, runOverdueRecoverySweep } from '../../src/application/jobs.js';
-import { createLiveHarness, makeLiveCtx, seedLiveRoutine } from './helpers.js';
+import { stagePreview, passValidation, createLiveHarness, makeLiveCtx, seedLiveRoutine } from './helpers.js';
 
 describe('Persistence, migrations, CAS concurrency, crash recovery, and jobs', () => {
-  it('applies all 10 migrations idempotently and retries transient provisioning failures', async () => {
+  it('applies all ordered migrations idempotently and retries transient provisioning failures', async () => {
     const driver = createInMemoryMigrationDriver({ failTransientTimes: 2 });
     const first = await runMigrations(driver, { installationKey: 'inst-1', baseDelayMs: 1 });
     expect(first.ready).toBe(true);
@@ -21,7 +21,7 @@ describe('Persistence, migrations, CAS concurrency, crash recovery, and jobs', (
     const h = await createLiveHarness();
     await seedLiveRoutine(h, 'live-1', 'inst-1', 'user-coord');
     const prop = await h.service.proposeTrial(makeLiveCtx('inst-1', 'user-coord'), {
-      commandId: 'p1',
+      parallelRunId:await passValidation(h,'live-1'), commandId: 'p1',
       expectedRevision: 1,
       reviewId: 'live-1',
       mode: 'LIVE',
@@ -56,7 +56,7 @@ describe('Persistence, migrations, CAS concurrency, crash recovery, and jobs', (
     const h = await createLiveHarness();
     await seedLiveRoutine(h, 'live-1', 'inst-1', 'user-coord');
     const prop = await h.service.proposeTrial(makeLiveCtx('inst-1', 'user-coord'), {
-      commandId: 'p1',
+      parallelRunId:await passValidation(h,'live-1'), commandId: 'p1',
       expectedRevision: 1,
       reviewId: 'live-1',
       mode: 'LIVE',
@@ -85,7 +85,7 @@ describe('Persistence, migrations, CAS concurrency, crash recovery, and jobs', (
     h.jira.faults.hideFromSearchOnce = true;
 
     const staged = await h.service.stageTrial(makeLiveCtx('inst-1', 'user-coord'), {
-      commandId: 'st-1',
+      ...await stagePreview(h,'live-1',rev,hash), commandId: 'st-1',
       expectedRevision: rev,
       reviewId: 'live-1',
       mode: 'LIVE',

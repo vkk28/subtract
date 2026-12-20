@@ -136,7 +136,7 @@ export function WordingPanel({ bindingId: fixedBinding, defaultStart }: { bindin
           <h3 id="wd-res" className="card__title">Both schedules</h3>
           {preview.confidence === 'PARTIAL' ? <div className="callout callout--warn">Related work discovery was partial. This answer may be missing consumers.</div> : null}
           {preview.zeroDifference ? <div className="callout callout--success"><strong>No difference.</strong> This wording costs the same on every date, so the change is safe to make for effort.</div> : null}
-          <table className="table-wrap" style={{ width: '100%' }}>
+          <table className="data-table" style={{ width: '100%' }}>
             <caption className="sr-only">Effort per occurrence under today’s wording and the new wording</caption>
             <thead><tr><th scope="col">Occurrence</th><th scope="col">Today</th><th scope="col">New wording</th><th scope="col">Change</th></tr></thead>
             <tbody>{preview.rows.map((r) => (

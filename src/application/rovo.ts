@@ -102,6 +102,7 @@ export function buildAuthorizedReviewLink(siteUrl: string | undefined, reviewId:
   return `?reviewId=${safeId}${suffix}`;
 }
 
+import { visiblePopulation } from './validation';
 const GENERIC_DENIED = 'Review not found or you are not authorized to view it.';
 
 /** Resolves a routine by ID or human name among routines the caller participates in (never reveals others). */
@@ -117,7 +118,8 @@ async function resolveRoutine(
     const version = await store.getVersion(ctx.installationId, head.routineId, head.activeConfigVersion);
     if (!version) return null;
     const config = version.config;
-    if (!config.participants.some((p) => p.actorId === actorId)) return null;
+    if (!config.participants.some((p) => p.actorId === actorId && !p.roles.includes('EVALUATOR'))) return null;
+    if(head.environment==='LIVE' && !await visiblePopulation(deps.workSource,config,actorId)) return null;
     if (head.environment === 'LIVE' && config.anchor && config.anchor.kind !== 'SAMPLE') {
       const ok = await deps.workSource.canAccessAnchor({ actorId, kind: config.anchor.kind, id: config.anchor.id }).catch(() => false);
       if (!ok) return null;

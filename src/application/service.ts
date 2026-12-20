@@ -1,3 +1,5 @@
+import { projectReview, stripDetail } from './review-read';
+import { visiblePopulation, authorityCurrent, currentEvidence, eligibleRun, expectedDates, sameSet, scheduledWindow, sealId, upcoming, validateAnswers } from './validation';
 import {
   AcknowledgeActionInputSchema,
   AcknowledgeInstructionInputSchema,
@@ -211,6 +213,8 @@ export interface ReviewViewPayload {
   actorDisplayName: string;
   actorRoles: string[];
   config: RoutineConfig;
+  evidencePaged?: boolean;
+  nextOccurrence: string;
   periods: PeriodWindow[];
   periodSpecs: PeriodSpec[];
   planResult: PlanResult;
@@ -507,7 +511,7 @@ export class SubtractService {
     if (!config.anchor || config.anchor.kind === 'SAMPLE') {
       throw new AppError('ACCESS_REQUIRED', 'Live reviews require an authorized Jira or Confluence anchor.', { retryable: false });
     }
-    const ok = await this.deps.workSource.canAccessAnchor({
+    const ok = config.anchor.kind==='CONFLUENCE_PAGE' ? await this.deps.pageSource.getPage({actorId,pageId:config.anchor.id}).then(p=>Boolean(p && !p.restricted),()=>false) : await this.deps.workSource.canAccessAnchor({
       actorId,
       kind: config.anchor.kind,
       id: config.anchor.id,
@@ -531,7 +535,7 @@ export class SubtractService {
   ): Promise<RoutineHeadRow> {
     const trial = head.controlData;
     if (!trial) return head;
-    const expirable: TrialState[] = ['ACTIVE', 'EVALUATING', 'STAGING', 'AWAITING_APPROVAL', 'RECOVERING'];
+    const expirable: TrialState[] = ['PARALLEL','REVIEWING_OUTCOME','ACTIVE', 'EVALUATING', 'STAGING', 'AWAITING_APPROVAL', 'RECOVERING'];
     if (!expirable.includes(head.state)) return head;
     if (Date.parse(trial.expiresAt) > Date.parse(nowIso)) return head;
 
@@ -592,7 +596,7 @@ export class SubtractService {
    * the plan must still be what was approved, validation must still hold, and nothing unresolved may remain.
    * Fails safely (blocks) on stale evidence, unresolved decisions, revoked access, unverified work or expiry.
    */
-  private assertTrialReadiness(config: RoutineConfig, head: RoutineHeadRow, nowIso: string, stage: 'sign' | 'stage' | 'activate'): void {
+  private async assertTrialReadiness(store: TrialStore, config: RoutineConfig, head: RoutineHeadRow, nowIso: string, stage: 'sign' | 'stage' | 'activate'): Promise<void> {
     const trial = head.controlData;
     if (!trial) throw new AppError('INVALID_TRANSITION', 'There is no proposed cycle.', { retryable: false });
     if (Date.parse(trial.expiresAt) <= Date.parse(nowIso)) {
@@ -604,7 +608,7 @@ export class SubtractService {
     if (!current || current.planHash !== trial.planHash || config.version < trial.routineVersion) {
       throw new AppError('PLAN_HASH_MISMATCH', 'The routine changed after this cycle was proposed. Review the new plan and approve it again.', { retryable: false, nextAction: 'Reload and review the updated proposal.' });
     }
-    if (!trial.parallelPassed) {
+    if (!trial.parallelPassed || (head.environment==='LIVE' && !await eligibleRun(store,head.installationId,config,trial.parallelRunId,trial.periodWindow,trial.planKey,nowIso,ENGINE_VERSION))) {
       throw new AppError('APPROVAL_BLOCKED', 'Independent validation has not passed for this plan.', { retryable: false, nextAction: 'Complete parallel validation first.' });
     }
     const open = config.concerns.filter((c) => c.status === 'OPEN');
@@ -646,10 +650,12 @@ export class SubtractService {
     if (!version) {
       throw new AppError('NOT_FOUND', 'Active routine configuration version is missing.', { retryable: false });
     }
+    requireParticipant(version.config,actorId);
     const scenarioKey = version.config.domain === 'HR' ? 'hr' : 'commercial';
     const nowIso = this.resolveClock(ctx, mode, scenarioKey).now();
     head = await this.enforceLazyExpiry(store, head, nowIso);
     await this.verifyLiveAnchor(mode, version.config, actorId);
+    if(mode==='LIVE' && !await visiblePopulation(this.deps.workSource,version.config,actorId)) throw new AppError('ACCESS_REQUIRED','The captured selection is no longer fully visible.',{retryable:false});
     return { store, tenantKey, head, config: version.config, nowIso };
   }
 
@@ -842,6 +848,7 @@ export class SubtractService {
     config: RoutineConfig;
     actorId: string;
     nowIso: string;
+    detail?: boolean;
     overrides?: WhatIfOverride;
   }): Promise<ReviewViewPayload> {
     const { ctx, store, tenantKey, head, config, actorId, nowIso, overrides } = params;
@@ -855,13 +862,7 @@ export class SubtractService {
     const periods: PeriodWindow[] =
       snapshot && snapshot.periods.length > 0
         ? snapshot.periods
-        : [
-            buildPeriodWindow(
-              nowIso.slice(0, 10),
-              addDaysLocal(nowIso.slice(0, 10), -7),
-              { zone: config.zone, cutoff: config.cutoff, delivery: config.delivery, closeRule: config.closeRule },
-            ),
-          ];
+        : [upcoming(config,nowIso)];
     const latestPeriod = periods[periods.length - 1]!;
     const ordinaryPeriod = periods.find((p) => !p.isClose) ?? latestPeriod;
     const compileOpts = overridesToCompileOptions(overrides);
@@ -940,7 +941,7 @@ export class SubtractService {
     const calendarStart =
       config.domain === 'COMMERCIAL' && head.environment === 'SAMPLE'
         ? '2026-11-06'
-        : latestPeriod.localDate;
+        : upcoming(config,nowIso).localDate;
     const calendarCount = config.domain === 'HR' ? 1 : 4;
     // One scenario drives every number: the saved plan and any unsaved draft are priced separately (R04).
     const savedCalendarPricing = price({ config, startDate: calendarStart, count: calendarCount });
@@ -1036,6 +1037,8 @@ export class SubtractService {
           actionIntents: mergeActionLists(head.controlData.actionIntents, storedActions),
         }
       : null;
+    if (activeTrial && head.environment==='LIVE' && activeTrial.instructionsValid &&
+        !await authorityCurrent(store,tenantKey,config,activeTrial,nowIso,ENGINE_VERSION)) activeTrial.instructionsValid=false;
     const instructions = projectInstructionsForActor(
       resolveAllInstructions({ head: { ...head, controlData: activeTrial }, config, nowIso, storedActions }),
       participant,
@@ -1140,7 +1143,7 @@ export class SubtractService {
     const canApprove = approvalBlockReasons.length === 0 && Boolean(planResult.chosenPlan) && !planResult.hypothetical;
     const schemaStatus = head.environment === 'LIVE' ? await store.getSchemaStatus() : { ready: true };
 
-    return {
+    return projectReview({
       reviewId: config.id,
       revision: head.revision,
       state: head.state,
@@ -1148,6 +1151,7 @@ export class SubtractService {
       actorId: participant.actorId,
       actorDisplayName: participant.displayName,
       actorRoles: participant.roles,
+      nextOccurrence: upcoming(config,nowIso).localDate,
       config: projectConfigForActor(config, participant),
       periods,
       periodSpecs: snapshot?.periodSpecs ?? [],
@@ -1228,7 +1232,7 @@ export class SubtractService {
       },
       schemaReady: schemaStatus.ready,
       now: nowIso,
-    };
+    },participant,params.detail);
   }
 
   private buildMeta(
@@ -1356,7 +1360,12 @@ export class SubtractService {
       deps: this.deps,
       wrap: (ctx, mode, fn) => this.wrap(ctx, mode, fn),
       parse: (schema, raw) => this.parseOrThrow(schema, raw),
-      load: (ctx, mode, reviewId, actorId) => this.loadRoutine(ctx, mode, reviewId, actorId),
+      load: async (ctx, mode, reviewId, actorId) => {
+        const loaded=await this.loadRoutine(ctx,mode,reviewId,actorId);
+        if(mode==='LIVE' && hasRole(requireParticipant(loaded.config,actorId),'EVALUATOR'))
+          throw new AppError('ACCESS_REQUIRED','Use the independent validation workspace.',{retryable:false});
+        return loaded;
+      },
       resolveStore: (ctx, mode) => this.resolveStore(ctx, mode),
       now: (ctx, mode) => this.resolveClock(ctx, mode).now(),
       audit: (store, tenantKey, routineId, revision, actorId, operation, scope, reason, result, summary, correlationId, nowIso) =>
@@ -1520,6 +1529,7 @@ export class SubtractService {
       for (const h of heads) {
         const v = await store.getVersion(tenantKey, h.routineId, h.activeConfigVersion);
         if (!v) continue;
+        if (liveActor && !await this.verifyLiveAnchor('LIVE',v.config,liveActor).then(()=>true,()=>false)) continue;
         if (liveActor && !v.config.participants.some((p) => p.actorId === liveActor)) continue;
         summaries.push({
           reviewId: h.routineId,
@@ -1567,6 +1577,24 @@ export class SubtractService {
         data: { fields },
         meta: { revision: 0, mode: 'LIVE', evidenceStatus: 'PENDING', nextActions: ['createRoutine'], correlationId, now: this.deps.clock.now(), schemaReady: true },
       };
+    });
+  }
+
+  async evidencePage(ctx:TrustedContext, raw:unknown) {
+    return this.wrap(ctx,'LIVE',async cid=>{
+      const input=raw as {reviewId:string;periodKey:string;revision:number;offset:number;digest:string};
+      const actorId=resolveEffectiveActor(ctx,'LIVE');
+      const loaded=await this.loadRoutine(ctx,'LIVE',input.reviewId,actorId);
+      const view=await this.assembleReviewView({ctx,...loaded,actorId,detail:true});
+      if(view.actorRoles.includes('EVALUATOR') || view.revision!==input.revision || input.digest!==view.baselineReplay.predictionDigest || !Number.isSafeInteger(input.offset) || input.offset<0)
+        throw new AppError('STALE_REVISION','Open the current review first.',{retryable:true});
+      const cases=view.config.subjects.slice(input.offset,input.offset+100);
+      const rows=cases.map(s=>({id:s.id,label:s.label,plans:[view.baselineReplay,view.naiveReplay,view.chosenReplay].map(r=>{
+        const period=r?.periods.find(p=>p.periodKey===input.periodKey);
+        return {state:period?.finalState[s.id],traces:period?.traces.filter(t=>t.subjectId===s.id)};
+      })}));
+      const next=input.offset+rows.length;
+      return {data:{rows,next:next<view.config.subjects.length?next:null},meta:this.buildMeta(view,cid)};
     });
   }
 
@@ -1684,7 +1712,7 @@ export class SubtractService {
       }
       if (!reason) continue;
       if (cfg.anchor && cfg.anchor.kind !== 'SAMPLE') {
-        const ok = await this.deps.workSource.canAccessAnchor({ actorId, kind: cfg.anchor.kind, id: cfg.anchor.id }).catch(() => false);
+        const ok = cfg.anchor.kind==='CONFLUENCE_PAGE' ? await this.deps.pageSource.getPage({actorId,pageId:cfg.anchor.id}).then(p=>Boolean(p && !p.restricted),()=>false) : await this.deps.workSource.canAccessAnchor({ actorId, kind: cfg.anchor.kind, id: cfg.anchor.id }).catch(() => false);
         if (!ok) continue;
       }
       out.push({ reviewId: h.routineId, title: cfg.title, state: h.state, matchReason: reason, roles: participant.roles });
@@ -1798,7 +1826,7 @@ export class SubtractService {
             retryable: false,
           });
         }
-        const ok = await this.deps.workSource.canAccessAnchor({
+        const ok = input.config.anchor.kind==='CONFLUENCE_PAGE' ? await this.deps.pageSource.getPage({actorId,pageId:input.config.anchor.id}).then(p=>Boolean(p && !p.restricted),()=>false) : await this.deps.workSource.canAccessAnchor({
           actorId,
           kind: input.config.anchor.kind,
           id: input.config.anchor.id,
@@ -2707,16 +2735,37 @@ export class SubtractService {
       const input = this.parseOrThrow(RehearseInputSchema, raw);
       const actorId = resolveEffectiveActor(ctx, input.mode, input.sampleActorId);
       const loaded = await this.loadRoutine(ctx, input.mode, input.reviewId, actorId);
+      if(input.mode==='LIVE' && hasRole(requireParticipant(loaded.config,actorId),'EVALUATOR')) throw new AppError('ACCESS_REQUIRED','Use your blind study workspace.',{retryable:false});
       const view = await this.assembleReviewView({ ctx, ...loaded, actorId, overrides: input.overrides });
 
       let frozenRunId: string | undefined;
       if (input.freezeRun) {
+        requireCoordinator(loaded.config,actorId);
+        if(hasEffectiveOverrides(input.overrides)) throw new AppError('CONFLICT','Save the proposed configuration before freezing.',{retryable:false});
         const snapshot = await getPlanningSnapshot(loaded.store, loaded.tenantKey, loaded.config.id);
         const plan = view.planResult.chosenPlan ?? view.planResult.baselinePlan;
-        const rep = view.chosenReplay ?? view.naiveReplay;
+        const dates=expectedDates(loaded.config);
+        const test=loaded.config.validationPlan;
+        const live=input.mode==='LIVE';
+        if (!snapshot || (live && (!currentEvidence(snapshot,loaded.nowIso) || !test?.heldOutPeriodKeys.length ||
+          !test.manualAlternative?.minutesPerOccurrence.length || !test.evidenceRequirements.trim() || !sameSet(dates,[...new Set(dates)]))))
+          throw new AppError('APPROVAL_BLOCKED','Agree on the manual alternative, evidence and holdout, then complete a fresh capture.',{retryable:false});
+        const periods=snapshot.periods.filter(p=>!live || dates.includes(p.key));
+        if(live && (!sameSet(periods.map(p=>p.key),dates) || periods.some(p=>Date.parse(p.cutoff)>Date.parse(loaded.nowIso) || Date.parse(p.cutoff)>Date.parse(snapshot.createdAt))))
+          throw new AppError('APPROVAL_BLOCKED','Capture every agreed date through its cutoff before freezing.',{retryable:false});
+        const policy=replayPolicy({config:loaded.config,baseline:snapshot.baseline,events:snapshot.events,periods:snapshot.periods,
+          periodSpecs:snapshot.periodSpecs,responses:view.responses});
+        if(!policy || policy.unresolvedPeriods.some(k=>dates.includes(k))) throw new AppError('APPROVAL_BLOCKED','Resolve the missing plans first.',{retryable:false});
+        const predictions=policy.replay.periods.filter(p=>!live || dates.includes(p.periodKey));
+        const rep={...policy.replay,periods:predictions,allEvidenceComplete:predictions.every(p=>p.evidenceComplete),predictionDigest:digestCanonical(predictions)};
+        const previous=await loaded.store.listRuns(loaded.tenantKey,loaded.config.id);
+        if(live && previous.some(r=>r.frozen && r.replayResult.periods.some(p=>test?.heldOutPeriodKeys.includes(p.periodKey))))
+          throw new AppError('CONFLICT','Reserve a fresh holdout. This observation was already frozen.',{retryable:false});
         frozenRunId = makeOpaqueId('run');
         const run: RunRecord = {
           runId: frozenRunId,
+          policyHash:digestCanonical(loaded.config),
+          population:Object.fromEntries(snapshot.periodSpecs.map(p=>[p.key,p.frozenPopulation])),
           installationId: loaded.tenantKey,
           routineId: loaded.config.id,
           routineVersion: loaded.config.version,
@@ -2733,7 +2782,9 @@ export class SubtractService {
           planResult: view.planResult,
           replayResult: rep,
         };
+        if(view.evidencePaged) stripDetail(run.replayResult);
         await loaded.store.saveRun(run);
+        view.runs.unshift({runId:run.runId,planKey:run.planKey,planHash:run.planHash,createdAt:run.createdAt,predictionDigest:run.predictionDigest,proofStatus:run.proofStatus,hypothetical:run.hypothetical,frozen:true});
         await this.recordAudit(loaded.store, loaded.tenantKey, loaded.config.id, loaded.head.revision, actorId, 'FREEZE_RUN', 'validation', 'Frozen predictions before scoring', [plan.planHash, rep.predictionDigest], 'OK', `Froze run ${frozenRunId}`, correlationId, loaded.nowIso);
       }
 
@@ -2748,6 +2799,7 @@ export class SubtractService {
       const actorId = resolveEffectiveActor(ctx, input.mode, input.sampleActorId);
       const { head, config, nowIso } = await this.loadRoutine(ctx, input.mode, input.reviewId, actorId);
       requireParticipant(config, actorId);
+      if(input.mode==='LIVE' && hasRole(requireParticipant(config,actorId),'EVALUATOR')) throw new AppError('ACCESS_REQUIRED','Use your blind study workspace.',{retryable:false});
       const baseCfg = applyCadenceOverrides(config, input.baseOverrides);
       const propCfg = applyCadenceOverrides(config, input.proposedOverrides);
       const result = price({
@@ -2778,11 +2830,10 @@ export class SubtractService {
       }
       // Predictions stay hidden from an independent evaluator until their own answers are sealed.
       const me = requireParticipant(config, actorId);
-      const sealedByMe = (await store.getLatestReferenceSet(tenantKey, config.id))?.sealedBy === actorId;
-      const evaluatorOnly = hasRole(me, 'EVALUATOR') && !hasRole(me, 'COORDINATOR');
-      const hidden = evaluatorOnly && !sealedByMe && !run.comparison;
+      const sealedByMe=(await store.getReferenceSet(tenantKey,sealId(run.runId)))?.sealedBy===actorId;
+      const hidden= !hasRole(me,'COORDINATOR') && !(hasRole(me,'EVALUATOR') && sealedByMe);
       return {
-        data: hidden ? ({ ...run, planResult: { ...run.planResult, chosenPlan: null, alternatives: [], bestRejectedShortcut: null, cheapestRejected: null }, replayResult: { ...run.replayResult, periods: [] }, predictionsHidden: true } as RunRecord) : run,
+        data: hidden ? ({runId:run.runId,createdAt:run.createdAt,frozen:true,replayResult:{periods:[]},predictionsHidden:true}) : run,
         meta: { revision: head.revision, mode: input.mode, evidenceStatus: run.replayResult.allEvidenceComplete ? 'COMPLETE' : 'INCOMPLETE', nextActions: ['evaluateRun'], correlationId, now: nowIso, schemaReady: true },
       };
     });
@@ -2796,12 +2847,19 @@ export class SubtractService {
       const { store, tenantKey, head, config, nowIso } = await this.loadRoutine(ctx, input.mode, input.reviewId, actorId);
       requireEvaluator(config, actorId);
 
+      const run=await store.getRun(tenantKey,input.runId);
+      const snapshot=(await store.listSnapshots(tenantKey,config.id))[0];
+      const id=sealId(input.runId);
+      if(!run?.frozen || run.createdBy===actorId || run.routineId!==config.id || run.routineVersion!==config.version ||
+        run.policyHash!==digestCanonical(config) || run.snapshotDigest!==snapshot?.digest || !currentEvidence(snapshot,nowIso) ||
+        run.comparison || await store.getReferenceSet(tenantKey,id)) throw new AppError('CONFLICT','Choose an unsealed frozen run for the current evidence.',{retryable:false});
+      validateAnswers(config,run,input.entries);
       const ref: SealedReferenceSet = {
-        id: makeOpaqueId('ref'),
+        id,
         routineId: config.id,
         sealedBy: actorId,
         sealedAt: nowIso,
-        entries: input.entries.map((e) => ({ ...e, adjudicatedBy: e.adjudicatedBy ?? actorId, adjudicatedAt: e.adjudicatedAt ?? nowIso })),
+        entries: input.entries.map(e=>({...e,adjudicatedBy:actorId,adjudicatedAt:nowIso})).sort((a,b)=>a.periodKey.localeCompare(b.periodKey)),
       };
       await store.saveReferenceSet(tenantKey, ref);
       await this.recordAudit(store, tenantKey, config.id, head.revision, actorId, 'SEAL_REFERENCE', 'evaluation', 'Sealed evaluator reference', [digestCanonical(ref.entries)], 'OK', `Sealed reference ${ref.id}`, correlationId, nowIso);
@@ -2829,12 +2887,12 @@ export class SubtractService {
           nextAction: 'Run rehearse with freezeRun: true first.',
         });
       }
-      const ref = input.referenceSetId
-        ? await store.getReferenceSet(tenantKey, input.referenceSetId)
-        : await store.getLatestReferenceSet(tenantKey, config.id);
-      if (!ref || ref.routineId !== config.id) {
-        throw new AppError('NOT_FOUND', 'No sealed reference exists for this routine.', { retryable: false });
-      }
+      const ref=await store.getReferenceSet(tenantKey,sealId(run.runId));
+      if(!ref || ref.routineId!==config.id || ref.sealedBy!==actorId || run.createdBy===actorId || run.comparison ||
+        run.policyHash!==digestCanonical(config) || (input.referenceSetId && input.referenceSetId!==ref.id) ||
+        run.snapshotDigest!==(await store.listSnapshots(tenantKey,config.id))[0]?.digest)
+        throw new AppError('CONFLICT','Scoring requires this run’s current, unscored seal.',{retryable:false});
+      validateAnswers(config,run,ref.entries);
       const comparison = score(run.replayResult.periods, ref);
       // A single person exploring alone gets a score, but it cannot certify independent validation.
       const independent = actorId !== run.createdBy && ref.sealedBy !== run.createdBy;
@@ -2887,13 +2945,10 @@ export class SubtractService {
         });
       }
 
-      const cycleDate = input.startDate ?? (/^\d{4}-\d{2}-\d{2}$/.test(input.cycleKey) ? input.cycleKey : nowIso.slice(0, 10));
-      const periodWin = buildPeriodWindow(
-        cycleDate,
-        addDaysLocal(cycleDate, -7),
-        { zone: config.zone, cutoff: config.cutoff, delivery: config.delivery, closeRule: config.closeRule, explicitCloseDates: config.explicitCloseDates },
-        input.isClose,
-      );
+      const periodWin=scheduledWindow(config,input.cycleKey);
+      if ((input.startDate && input.startDate!==input.cycleKey) || (input.isClose!==undefined && input.isClose!==periodWin.isClose) ||
+        Date.parse(periodWin.deliveryDeadline)<=Date.parse(nowIso))
+        throw new AppError('VALIDATION_ERROR','The date or close flag conflicts with the saved schedule or has expired.',{retryable:false});
 
       const compiled = compile(config, periodWin);
       if (!compiled.ok) throw new AppError('VALIDATION_ERROR', compiled.errors[0]?.message ?? 'Invalid model', { retryable: false });
@@ -2911,30 +2966,9 @@ export class SubtractService {
         throw new AppError('APPROVAL_BLOCKED', `Review ${unconfirmedLinks.length} unconfirmed discovered link(s) before requesting approval.`, { retryable: false });
       }
 
-      // If parallel run ID provided, verify it passed against sealed reference.
-      let parallelPassed = false;
-      if (input.parallelRunId) {
-        const run = await store.getRun(tenantKey, input.parallelRunId);
-        if (
-          !run ||
-          !run.frozen ||
-          run.hypothetical ||
-          !run.comparison?.allOverallPass ||
-          run.routineVersion !== config.version ||
-          run.planKey !== chosen.planKey
-        ) {
-          throw new AppError('APPROVAL_BLOCKED', 'Parallel validation run is missing, unfrozen, stale, or failed.', { retryable: false });
-        }
-        if (input.mode === 'LIVE' && !run.independent) {
-          throw new AppError('APPROVAL_BLOCKED', 'This validation was not scored by a distinct evaluator against a complete reference, so it cannot qualify a cycle.', { retryable: false, nextAction: 'Ask an independent evaluator to record and seal the reference.' });
-        }
-        // Ordinary validation cannot authorize a close-specific reduction.
-        if (periodWin.isClose && !run.replayResult.periods.some((p) => p.isClose && run.comparison?.periods.find((c) => c.periodKey === p.periodKey)?.overallPass)) {
-          throw new AppError('APPROVAL_BLOCKED', 'No passing validated close period covers a month-end cycle. Validate a close period first.', { retryable: false });
-        }
-        parallelPassed = true;
-      }
-
+      const parallelPassed=input.mode==='SAMPLE' ? !input.startInParallel :
+        await eligibleRun(store,tenantKey,config,input.parallelRunId,periodWin,chosen.planKey,nowIso,ENGINE_VERSION);
+      if(input.parallelRunId && !parallelPassed) throw new AppError('APPROVAL_BLOCKED','Select a passing, independent run for this schedule and population.',{retryable:false});
       const rec = this.computeRecoveryForPlan(config, periodWin, chosen.modeByScope, chosen.deliveryOptionId, nowIso);
       const signatures = buildRequiredSignatures({ config, modeByScope: chosen.modeByScope, isClose: periodWin.isClose }).map((s) => ({
         ...s,
@@ -2973,8 +3007,7 @@ export class SubtractService {
 
       // Expiry is immediately at delivery deadline (no silent renewal!).
       const expiresAt = periodWin.deliveryDeadline;
-      const snapshot = await getPlanningSnapshot(store, tenantKey, config.id);
-      const needsParallel = input.startInParallel || !snapshot || snapshot.completeness !== 'COMPLETE';
+      const needsParallel = input.startInParallel || !parallelPassed;
       const nextState: TrialState = needsParallel ? 'PARALLEL' : 'AWAITING_APPROVAL';
 
       const control: TrialControlData = {
@@ -3001,7 +3034,7 @@ export class SubtractService {
         instructionAcks,
         actionIntents: [],
         parallelRunId: input.parallelRunId,
-        parallelPassed: parallelPassed || !needsParallel,
+        parallelPassed,
         confirmedCaseIds: {},
         restoredScopes: [],
         failedStepIds: [],
@@ -3049,12 +3082,9 @@ export class SubtractService {
       if (!run || !run.frozen || !run.comparison) {
         throw new AppError('APPROVAL_BLOCKED', 'Provide a frozen, evaluated parallel validation run.', { retryable: false });
       }
-      const passed =
-        run.comparison.allOverallPass &&
-        (input.mode === 'SAMPLE' || Boolean(run.independent)) &&
-        !run.hypothetical &&
-        run.routineVersion === head.controlData.routineVersion &&
-        run.planKey === head.controlData.planKey;
+      const passed=input.mode==='LIVE' ? await eligibleRun(store,tenantKey,config,run.runId,head.controlData.periodWindow,head.controlData.planKey,nowIso,ENGINE_VERSION)
+        : run.routineId===config.id && run.comparison.allOverallPass && !run.hypothetical && run.routineVersion===head.controlData.routineVersion;
+      if(!passed) throw new AppError('APPROVAL_BLOCKED','This run cannot qualify the selected occurrence.',{retryable:false});
       const nextState: TrialState = passed ? 'AWAITING_APPROVAL' : 'NEEDS_REVIEW';
       const nextControl: TrialControlData = {
         ...head.controlData,
@@ -3098,7 +3128,7 @@ export class SubtractService {
         const view = await this.assembleReviewView({ ctx, store, tenantKey, head, config, actorId, nowIso });
         return { data: view, meta: this.buildMeta(view, correlationId) };
       }
-      this.assertTrialReadiness(config, head, nowIso, 'sign');
+      await this.assertTrialReadiness(store,config, head, nowIso, 'sign');
       if (trial.planHash !== input.planHash || trial.cycleKey !== input.cycleKey) {
         throw new AppError('PLAN_HASH_MISMATCH', 'Stale plan hash or cycle key. Reload and review the latest proposal before signing.', {
           retryable: false,
@@ -3455,7 +3485,7 @@ export class SubtractService {
 
   async stageTrial(ctx: TrustedContext, raw: unknown) {
     const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'LIVE' ? 'LIVE' : 'SAMPLE';
-    return this.wrap<{ preview: ActionPreviewItem[] } | ReviewViewPayload>(ctx, preMode, async (correlationId) => {
+    return this.wrap<{ preview: ActionPreviewItem[]; previewId:string } | ReviewViewPayload>(ctx, preMode, async (correlationId) => {
       const input = this.parseOrThrow(StageTrialInputSchema, raw);
       const actorId = resolveEffectiveActor(ctx, input.mode, input.sampleActorId);
       const { store, tenantKey, head, config, nowIso } = await this.loadRoutine(ctx, input.mode, input.reviewId, actorId);
@@ -3469,13 +3499,15 @@ export class SubtractService {
         throw new AppError('PLAN_HASH_MISMATCH', 'Plan hash mismatch; reload before staging.', { retryable: false });
       }
 
-      this.assertTrialReadiness(config, head, nowIso, 'stage');
+      await this.assertTrialReadiness(store,config, head, nowIso, 'stage');
       const unsigned = trial.signatures.filter((s) => !s.signedAt || Boolean(s.withdrawnAt));
       if (unsigned.length > 0) {
         throw new AppError('APPROVAL_BLOCKED', `${unsigned.length} required signature(s) still missing.`, { retryable: false });
       }
 
+      if(input.expectedRevision!==head.revision) throw new AppError('STALE_REVISION','Refresh the signed plan first.',{retryable:true});
       const planned = this.buildStagingIntents(tenantKey, config, trial);
+      const previewId=digestCanonical([tenantKey,actorId,head.revision,trial.planHash,planned,Math.floor(Date.parse(nowIso)/600000)]);
       if (input.previewOnly) {
         const previews: ActionPreviewItem[] = [];
         for (const it of planned) {
@@ -3502,7 +3534,7 @@ export class SubtractService {
           });
         }
         return {
-          data: { preview: previews },
+          data: { preview: previews, previewId },
           meta: { revision: head.revision, mode: input.mode, evidenceStatus: 'COMPLETE', nextActions: ['stageTrial'], correlationId, now: nowIso, schemaReady: true },
         };
       }
@@ -3512,6 +3544,8 @@ export class SubtractService {
         return { data: view, meta: this.buildMeta(view, correlationId) };
       }
 
+      if(input.previewId!==previewId || !sameSet(input.reviewedEffectKeys??[],planned.map(a=>a.effectKey)))
+        throw new AppError('PREVIEW_STALE','Preview the complete task set again before staging.',{retryable:false});
       // Check Jira CREATE_ISSUES permission in live mode.
       const workSource = await this.getWorkSource(ctx, input.mode);
       const writer = await this.getWorkWriter(ctx, input.mode);
@@ -3582,7 +3616,7 @@ export class SubtractService {
         throw new AppError('PLAN_HASH_MISMATCH', 'Plan hash mismatch; reload before activating.', { retryable: false });
       }
 
-      this.assertTrialReadiness(config, head, nowIso, 'activate');
+      await this.assertTrialReadiness(store,config, head, nowIso, 'activate');
       const requiredStaged = this.buildStagingIntents(tenantKey, config, trial);
       for (const reqIntent of requiredStaged) {
         const rec = (await store.getActionByEffectKey(tenantKey, reqIntent.effectKey)) ?? trial.actionIntents.find((a) => a.effectKey === reqIntent.effectKey);
@@ -3873,6 +3907,26 @@ export class SubtractService {
    * Builds the exact follow-up payloads for a cycle and a set of cases. Used for both preview and
    * commit so a commit can only dispatch what was previewed (same actor, revision, plan, cases, payload).
    */
+  private async cycleCases(store:TrialStore,tenant:string,config:RoutineConfig,trial:TrialControlData|null,now:string) {
+    if(!trial || !trial.instructionsValid || Date.parse(now)<Date.parse(trial.periodWindow.cutoff))
+      throw new AppError('APPROVAL_BLOCKED','Wait for the cutoff and verify this cycle first.',{retryable:false});
+    const snapshot=(await store.listSnapshots(tenant,config.id))[0];
+    if(!snapshot || !currentEvidence(snapshot,now) || Date.parse(snapshot.createdAt)<Date.parse(trial.periodWindow.cutoff))
+      throw new AppError('PARTIAL_SOURCE','Capture this occurrence through cutoff first.',{retryable:false});
+    const responses=(await store.listResponses(tenant,config.id)).filter(r=>r.submittedAt && Date.parse(r.submittedAt)<=Date.parse(now));
+    const policy=replayPolicy({config,baseline:snapshot.baseline,events:snapshot.events,periods:snapshot.periods,periodSpecs:snapshot.periodSpecs,responses});
+    const match=policy?.replay.periods.find(p=>p.periodKey===trial.cycleKey);
+    if(!match?.evidenceComplete || !match.coverageSatisfied || match.planKey!==trial.planKey)
+      throw new AppError('APPROVAL_BLOCKED','Resolve incomplete evidence for this occurrence first.',{retryable:false});
+    return match.predictedByObligation;
+  }
+
+  private async checkSelection(store:TrialStore,tenant:string,config:RoutineConfig,trial:TrialControlData|null,now:string,cycle:string,obligation:string,ids:string[]) {
+    const cases=await this.cycleCases(store,tenant,config,trial,now);
+    if(cycle!==trial?.cycleKey || !ids.length || ids.some(id=>!cases[obligation]?.includes(id)))
+      throw new AppError('PREVIEW_STALE','Select only verified cases for this occurrence and action.',{retryable:false});
+  }
+
   private buildFollowUpPreview(params: {
     tenantKey: string;
     config: RoutineConfig;
@@ -3978,7 +4032,7 @@ export class SubtractService {
       revision: head.revision,
       cycleKey,
       planHash: head.controlData?.planHash ?? head.planHash,
-      items: previews.map((p) => ({ e: p.effectKey, a: p.assigneeId, s: p.summary, d: p.dueDate, x: p.description, k: p.projectKey })),
+      items: intents, expirySlot: Math.floor(Date.parse(params.nowIso)/600000),
     }).slice(0, 40);
     return { previews, intents, previewId };
   }
@@ -3993,6 +4047,7 @@ export class SubtractService {
       if (!hasRole(participant, 'COORDINATOR', 'RECIPIENT')) {
         throw new AppError('ACCESS_REQUIRED', 'Only a coordinator or approved recipient can preview follow-up actions.', { retryable: false });
       }
+      if(input.mode==='LIVE') await this.checkSelection(store,tenantKey,config,head.controlData,nowIso,input.cycleKey,input.obligationId,input.subjectIds);
       const existing = new Map((await store.listActions(tenantKey, config.id, input.cycleKey)).map((a) => [a.effectKey, a]));
       const built = this.buildFollowUpPreview({
         tenantKey, config, head, actorId, cycleKey: input.cycleKey, obligationId: input.obligationId,
@@ -4030,6 +4085,7 @@ export class SubtractService {
         return { data: view, meta: this.buildMeta(view, correlationId) };
       }
 
+      if(input.expectedRevision!==head.revision || input.previewRevision!==head.revision) throw new AppError('PREVIEW_STALE','Preview this revision before creating tasks.',{retryable:false});
       // Recompute the exact preview server-side; reject stale, missing, expanded or altered selections.
       const effectKeys = [...new Set(input.effectKeys)];
       const groups = new Map<string, string[]>();
@@ -4045,9 +4101,10 @@ export class SubtractService {
         throw new AppError('VALIDATION_ERROR', 'Commit one obligation at a time, exactly as previewed.', { retryable: false });
       }
       const [[obligationId, subjectIds]] = [...groups.entries()] as [[string, string[]]];
+      if(input.mode==='LIVE') await this.checkSelection(store,tenantKey,config,trial,nowIso,input.cycleKey,obligationId,subjectIds);
       const existing = new Map((await store.listActions(tenantKey, config.id, trial.cycleKey)).map((a) => [a.effectKey, a]));
       const built = this.buildFollowUpPreview({
-        tenantKey, config, head: { ...head, revision: input.previewRevision ?? head.revision }, actorId, cycleKey: trial.cycleKey, obligationId,
+        tenantKey, config, head, actorId, cycleKey: trial.cycleKey, obligationId,
         subjectIds, assigneeBySubject: input.assigneeBySubject, mode: input.mode, nowIso, existing,
       });
       if (input.previewId && input.previewId !== built.previewId) {
@@ -4409,7 +4466,20 @@ export class SubtractService {
       requireCoordinator(config, actorId);
       const trial = head.controlData;
       if (!trial) throw new AppError('NOT_FOUND', 'No active trial to close.', { retryable: false });
+      if (trial.closedAt || (input.disposition==='COMPLETED' && (!['EVALUATING','REVIEWING_OUTCOME'].includes(head.state) ||
+        !trial.instructionsValid || trial.restoredScopes.length || trial.failedStepIds.length || trial.flaggedConcerns.length ||
+        Date.parse(nowIso)<Date.parse(trial.periodWindow.cutoff) ||
+        trial.actionIntents.some(a=>a.status!=='VERIFIED' || (a.kind==='CREATE_FOLLOW_UP' && !a.acknowledgedAt)))))
+        throw new AppError('INVALID_TRANSITION','Only an executed, evaluated cycle with reconciled actions can be completed.',{retryable:false});
 
+      if(input.mode==='LIVE' && input.disposition==='COMPLETED'){
+        const cases=await this.cycleCases(store,tenantKey,config,trial,nowIso);
+        const actions=await store.listActions(tenantKey,config.id,trial.cycleKey);
+        for(const [obligation,ids] of Object.entries(cases)){
+          if(ids.some(id=>!actions.some(a=>a.kind==='CREATE_FOLLOW_UP' && a.obligationId===obligation && a.subjectId===id && a.status==='VERIFIED' && a.acknowledgedAt)))
+            throw new AppError('APPROVAL_BLOCKED','Assign and acknowledge every required follow-up before completing this cycle.',{retryable:false});
+        }
+      }
       const nextState: TrialState =
         input.disposition === 'RESTORED' ? 'RESTORED' : input.disposition === 'EXPIRED' ? 'EXPIRED' : 'CLOSED';
       const nextControl: TrialControlData = {

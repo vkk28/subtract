@@ -125,6 +125,11 @@ modules:
           type: string
           description: Comma-separated dates (YYYY-MM-DD) for an ad hoc request.
           required: false
+        requirementIds:
+          title: Confirmed requirements
+          type: string
+          description: Comma-separated requirement identifiers returned by clarification.
+          required: false
         bindingId:
           title: Linked passage
           type: string

@@ -1,5 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const port = Number(process.env.SUBTRACT_TEST_PORT);
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Run npm run test:e2e for a dedicated loopback port.');
+const origin = `http://127.0.0.1:${port}`;
+
 export default defineConfig({
   testDir: './tests/e2e',
   fullyParallel: false,
@@ -8,7 +12,7 @@ export default defineConfig({
   workers: 1,
   reporter: [['list']],
   use: {
-    baseURL: 'http://127.0.0.1:4173',
+    baseURL: origin,
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
   },
@@ -19,9 +23,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'npm --workspace=@subtract/review-ui run dev -- --host 127.0.0.1 --port 4173',
-    url: 'http://127.0.0.1:4173',
-    reuseExistingServer: !process.env.CI,
+    command: `npm --workspace=@subtract/review-ui run dev -- --host 127.0.0.1 --port ${port} --strictPort`,
+    url: origin,
+    reuseExistingServer: false,
     timeout: 60_000,
   },
 });

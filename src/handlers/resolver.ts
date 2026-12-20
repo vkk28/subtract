@@ -15,6 +15,7 @@ bind('retryMigrations', (s, ctx) => s.retryMigrations(ctx));
 bind('listRoutines', (s, ctx, p) => s.listRoutines(ctx, p as Record<string, unknown>));
 bind('listJiraProjects', (s, ctx) => s.listJiraProjects(ctx));
 bind('listJiraFields', (s, ctx) => s.listJiraFields(ctx));
+bind('evidencePage',(s,ctx,p)=>s.evidencePage(ctx,p));
 bind('openReview', (s, ctx, p) => s.openReview(ctx, p));
 bind('resolveContext', (s, ctx, p) => s.resolveContext(ctx, p));
 bind('saveSetupDraft', (s, ctx, p) => s.saveSetupDraft(ctx, p));

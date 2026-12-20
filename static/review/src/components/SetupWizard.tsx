@@ -385,7 +385,7 @@ export function SetupWizard({ onCreated, onCancel, hostIssueKey }: { onCreated: 
           {values ? (
             <div className="section-gap" data-testid="source-preview">
               <p className="muted">{values.total} case(s) read{values.complete ? '' : ' (partial scan)'}. {values.withoutValue} have no group value, {values.multiValue} match more than one group, {values.restricted} are hidden from you.</p>
-              <table className="table-wrap" style={{ width: '100%' }}>
+              <table className="data-table" style={{ width: '100%' }}>
                 <caption className="sr-only">Group field values</caption>
                 <thead><tr><th scope="col">Value</th><th scope="col">Cases</th><th scope="col"><span className="sr-only">Action</span></th></tr></thead>
                 <tbody>{values.values.map((v) => (<tr key={v.value}><th scope="row">{v.value}</th><td className="num">{v.count}</td><td><button type="button" className="btn btn--sm" onClick={() => addGroupFromValue(v.value)}>Make a group</button></td></tr>))}</tbody>

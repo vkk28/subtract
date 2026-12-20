@@ -74,6 +74,8 @@ export interface SnapshotPayload {
 }
 
 export interface RunRecord {
+  policyHash?: string;
+  population?: Record<string,string[]>;
   runId: string;
   installationId: string;
   routineId: string;

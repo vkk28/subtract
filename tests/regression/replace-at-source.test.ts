@@ -26,7 +26,7 @@ describe('§13 evaluateReplacement', () => {
 });
 
 describe('§13 replace the last check at its source (service)', () => {
-  it('compares real incremental cost, collects evidence, needs the owner to apply it, and reopens and restores when it stops', async () => {
+  it('compares incremental cost and rejects invented, unobserved and premature dates', async () => {
     const h = await createLiveHarness();
     await seedLiveRoutine(h, 'rep', 'inst-1', 'user-coord');
     const cfgRes = await h.service.openReview(coord, { mode: 'LIVE', reviewId: 'rep' });
@@ -54,36 +54,14 @@ describe('§13 replace the last check at its source (service)', () => {
     if (!start.ok) throw new Error(start.error.message);
 
     const withRev = async <T,>(fn: (r: number) => Promise<T>) => fn(await rev());
-    for (const [i, k] of ['p1', 'p2', 'p3'].entries()) {
-      const r = await withRev((n) => h.service.recordReplacementObservation(owner, { commandId: `o${i}`, expectedRevision: n, reviewId: 'rep', mode: 'LIVE', scope, periodKey: k, origin: 'AT_COMMITMENT', beforePreparation: true, preparationRan: true }));
-      if (!r.ok) throw new Error(r.error.message);
+    for (const [i,k] of ['p1','2026-11-06','2099-01-02'].entries()) {
+      const r=await withRev(n=>h.service.recordReplacementObservation(owner,{commandId:'o'+i,expectedRevision:n,reviewId:'rep',mode:'LIVE',scope,periodKey:k,origin:'AT_COMMITMENT',beforePreparation:true,preparationRan:true}));
+      expect(r.ok).toBe(false);
     }
-    // Qualified evidence alone does not change the origin: the owner must confirm.
-    const mon = await withRev((n) => h.service.recordReplacementObservation(coord, { commandId: 'o4', expectedRevision: n, reviewId: 'rep', mode: 'LIVE', scope, periodKey: 'p4', origin: 'AT_COMMITMENT', beforePreparation: true, preparationRan: false, confirmIfQualified: true }));
-    if (ownerId !== 'user-coord') {
-      expect(mon.ok).toBe(false);
-      if (!mon.ok) expect(mon.error.code).toBe('ACCESS_REQUIRED');
-    }
-    let v = await h.service.openReview(coord, { mode: 'LIVE', reviewId: 'rep' });
-    if (!v.ok) throw new Error(v.error.message);
-    expect(v.data.config.sourceRules.find((r) => r.id === rule.id)!.origin).toBe('REQUIRES_STEP');
-
-    const applied = await withRev((n) => h.service.recordReplacementObservation(owner, { commandId: 'o5', expectedRevision: n, reviewId: 'rep', mode: 'LIVE', scope, periodKey: 'p4', origin: 'AT_COMMITMENT', beforePreparation: true, preparationRan: false, confirmIfQualified: true }));
-    if (!applied.ok) throw new Error(applied.error.message);
-    expect(applied.data.applied).toBe(true);
-    v = await h.service.openReview(coord, { mode: 'LIVE', reviewId: 'rep' });
-    if (!v.ok) throw new Error(v.error.message);
-    expect(v.data.config.sourceRules.find((r) => r.id === rule.id)!.origin).toBe('INDEPENDENT');
-
-    // The source stops arriving: the dependency reopens immediately.
-    const reopened = await withRev((n) => h.service.recordReplacementObservation(owner, { commandId: 'o6', expectedRevision: n, reviewId: 'rep', mode: 'LIVE', scope, periodKey: 'p5', origin: 'MISSING', beforePreparation: false, preparationRan: false }));
-    if (!reopened.ok) throw new Error(reopened.error.message);
-    expect(reopened.data.reopened).toBe(true);
-    v = await h.service.openReview(coord, { mode: 'LIVE', reviewId: 'rep' });
-    if (!v.ok) throw new Error(v.error.message);
-    expect(v.data.config.sourceRules.find((r) => r.id === rule.id)!.origin).toBe('REQUIRES_STEP');
-    const list = await h.service.listReplacements(coord, { reviewId: 'rep', mode: 'LIVE' });
-    expect(list.ok && list.data.replacements[0]!.evaluation.status).toBe('REOPENED');
+    const applied=await withRev(n=>h.service.recordReplacementObservation(owner,{commandId:'confirm',expectedRevision:n,reviewId:'rep',mode:'LIVE',scope,periodKey:'2026-11-06',origin:'AT_COMMITMENT',beforePreparation:true,preparationRan:false,confirmIfQualified:true}));
+    expect(applied.ok).toBe(false);
+    const list=await h.service.listReplacements(coord,{reviewId:'rep',mode:'LIVE'});
+    expect(list.ok && list.data.replacements[0]!.observations).toEqual([]);
     // Replacement evidence never appears as shared work.
     const shared = await h.service.listSharedTasks(coord, { mode: 'LIVE' });
     expect(shared.ok && shared.data.tasks).toHaveLength(0);

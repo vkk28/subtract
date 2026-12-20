@@ -26,7 +26,7 @@ export function TrialsPanel() {
 
   const trial = view?.trial ?? null;
   useEffect(() => {
-    if (view && !cycleDate) setCycleDate(view.periods[view.periods.length - 1]?.localDate ?? view.now.slice(0, 10));
+    if (view && !cycleDate) setCycleDate(view.nextOccurrence);
   }, [view, cycleDate]);
   useEffect(() => {
     setPreview(null);
@@ -47,8 +47,8 @@ export function TrialsPanel() {
   const doPreviewStage = async () => {
     if (!trial) return;
     setErr(null);
-    const res = await read<{ preview: ActionPreviewItem[] }>('stageTrial', { commandId: `prev-${Date.now()}`, expectedRevision: view.revision, planHash: trial.planHash, previewOnly: true }, { withReview: true });
-    if (res.ok) { setPreview(res.data.preview); setPreviewKind('stage'); } else setErr(res.error.message);
+    const res = await read<{ preview: ActionPreviewItem[];previewId:string }>('stageTrial', { commandId: `prev-${Date.now()}`, expectedRevision: view.revision, planHash: trial.planHash, previewOnly: true }, { withReview: true });
+    if (res.ok) { setPreviewId(res.data.previewId);setPreview(res.data.preview); setPreviewKind('stage'); } else setErr(res.error.message);
   };
   const doPreviewFollowUp = async () => {
     if (!trial || !fuObligation || fuSubjects.size === 0) return;
@@ -92,7 +92,7 @@ export function TrialsPanel() {
 
       <section className="card" aria-labelledby="in-h" data-testid="instructions">
         <h3 id="in-h" className="card__title">What each group does now</h3>
-        <table className="table-wrap" style={{ width: '100%' }}>
+        <table className="data-table" style={{ width: '100%' }}>
           <caption className="sr-only">In-force instruction per group</caption>
           <thead><tr><th scope="col">Group</th><th scope="col">Instruction</th><th scope="col">Why</th><th scope="col">Ends</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{cfg.scopes.filter((s) => view.instructions[s.id]).map((s) => {
@@ -128,11 +128,11 @@ export function TrialsPanel() {
         <section className="card" aria-labelledby="pr-h">
           <h3 id="pr-h" className="card__title">Propose a cycle</h3>
           <div className="grid-2">
-            <div className="field"><label htmlFor="tr-date">Occurrence date</label><input id="tr-date" className="input" value={cycleDate} onChange={(e) => setCycleDate(e.target.value)} /><div className="muted">Costs, people, approvals and the fallback are recomputed for this date.</div></div>
+            <div className="field"><label htmlFor="tr-date">Occurrence date</label><input id="tr-date" type="date" className="input" value={cycleDate} onChange={(e) => setCycleDate(e.target.value)} /><div className="muted">Costs, people, approvals and the fallback are recomputed for this date.</div></div>
             <label className="row" style={{ gap: 6, alignSelf: 'end' }}><input type="checkbox" checked={parallel} onChange={(e) => setParallel(e.target.checked)} /> Validate in parallel first (original work continues)</label>
           </div>
-          <button type="button" className="btn btn--primary section-gap" disabled={busy || !view.canApprove} onClick={async () => fail(await run('proposeTrial', { cycleKey: cycleDate, startInParallel: parallel }, `Cycle ${cycleDate} proposed.`))} data-testid="propose-btn">Propose</button>
-          {!view.canApprove ? <p className="muted" data-testid="propose-why">Not available yet: {view.approvalBlockReasons.join(' · ') || 'no supported plan'}.</p> : null}
+          <button type="button" className="btn btn--primary section-gap" disabled={busy || !cycleDate || (!parallel && !view.canApprove)} onClick={async () => fail(await run('proposeTrial', { cycleKey: cycleDate, startInParallel: parallel }, `Cycle ${cycleDate} proposed.`))} data-testid="propose-btn">Propose</button>
+          {!view.canApprove ? <p className="muted" data-testid="propose-why">Original work continues until these checks pass. {view.approvalBlockReasons.join(' · ') || 'no supported plan'}.</p> : null}
         </section>
       ) : null}
 
@@ -189,7 +189,7 @@ export function TrialsPanel() {
           <p className="muted">Create follow-up work for cases that needed action. SUBTRACT never contacts customers: the assignee confirms contact themselves.</p>
           <div className="grid-2">
             <div className="field"><label htmlFor="fu-ob">Action</label>
-              <select id="fu-ob" className="select" value={fuObligation} onChange={(e) => setFuObligation(e.target.value)}>
+              <select id="fu-ob" className="select" value={fuObligation} onChange={(e) => {setFuSubjects(new Set());setFuObligation(e.target.value);}}>
                 <option value="">Choose…</option>
                 {cfg.obligations.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
               </select></div>
@@ -226,7 +226,7 @@ export function TrialsPanel() {
           footer={<><button type="button" className="btn" onClick={() => setPreview(null)}>Cancel</button><button type="button" className="btn btn--primary" disabled={busy || preview.every((p) => p.alreadyExists)} data-testid="confirm-create-btn" onClick={async () => {
             if (!trial) return;
             const keys = preview.map((p) => p.effectKey);
-            const r = previewKind === 'stage' ? await run('stageTrial', { planHash: trial.planHash, reviewedEffectKeys: keys }, 'Tasks created and checked in Jira.') : await run('commitActions', { planHash: trial.planHash, cycleKey: trial.cycleKey, effectKeys: keys, previewId, previewRevision: previewRev }, 'Follow-ups created.');
+            const r = previewKind === 'stage' ? await run('stageTrial', { planHash: trial.planHash, previewId, reviewedEffectKeys: keys }, 'Tasks created and checked in Jira.') : await run('commitActions', { planHash: trial.planHash, cycleKey: trial.cycleKey, effectKeys: keys, previewId, previewRevision: previewRev }, 'Follow-ups created.');
             if (r.ok) setPreview(null); else fail(r);
           }}>Create exactly these</button></>}>
           <ul>{preview.map((p) => (

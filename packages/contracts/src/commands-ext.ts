@@ -144,6 +144,7 @@ export const ImportWorklogsInputSchema = z.object({
   mode: EnvironmentModeSchema.default('LIVE'),
   sampleActorId: OpaqueIdSchema.optional(),
   cycleKey: OpaqueIdSchema,
+  previewOnly:z.boolean().default(false),
   /** Explicit task and phase mapping for each imported issue. */
   mappings: z
     .array(

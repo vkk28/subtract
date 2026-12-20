@@ -169,10 +169,11 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
     if (params.explicitIssueIds && params.explicitIssueIds.length > 0) {
       const safeIds = params.explicitIssueIds.map((id) => escapeJqlLiteral(validateIssueIdOrKey(id)));
       clauses.push(`id IN (${safeIds.join(',')})`);
-    } else if (params.projectKeys.length > 0) {
+    }
+    if (params.projectKeys.length > 0) {
       const safeKeys = params.projectKeys.map((k) => escapeJqlLiteral(validateProjectKey(k)));
       clauses.push(`project IN (${safeKeys.join(',')})`);
-    } else {
+    } else if (!clauses.length) {
       throw new AppError('VALIDATION_ERROR', 'Specify at least one Jira project key or explicit issue ID.', { retryable: false });
     }
     if (params.updatedAfter) {

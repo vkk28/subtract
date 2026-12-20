@@ -37,6 +37,7 @@ export function SharedPanel() {
           <option value="">Choose…</option>
           {steps.map((s) => <option key={s.id} value={s.id}>{s.label} ({s.minutes} min)</option>)}
         </select></div>
+      {view.environment==='LIVE' ? <SharedOwners key={view.reviewId} stepId={stepId}/> :null}
       {err ? <div className="callout callout--danger" role="alert">{err}</div> : null}
       {rep ? (
         <div className="stack section-gap" role="status">
@@ -126,13 +127,13 @@ export function ReplaceAtSourcePanel() {
       {current ? (
         <div className="stack section-gap" data-testid="replace-progress">
           <p><strong>{current.evaluation.status.replace(/_/g, ' ').toLowerCase()}</strong>. {current.evaluation.reasons.join(' ')}</p>
-          <table className="table-wrap" style={{ width: '100%' }}>
+          <table className="data-table" style={{ width: '100%' }}>
             <caption className="sr-only">Evidence collected from the replacement source</caption>
             <thead><tr><th scope="col">Occurrence</th><th scope="col">Where recorded</th><th scope="col">Before preparation</th><th scope="col">Phase</th></tr></thead>
             <tbody>{current.observations.map((o) => <tr key={`${o.periodKey}-${o.preparationRan}`}><th scope="row">{o.periodKey}</th><td>{o.origin === 'AT_COMMITMENT' ? 'At commitment' : o.origin === 'MISSING' ? 'Did not arrive' : 'During preparation'}</td><td>{o.beforePreparation ? 'Yes' : 'No'}</td><td>{o.preparationRan ? 'Parallel' : 'Monitored cycle'}</td></tr>)}</tbody>
           </table>
           <div className="row">
-            <div className="field"><label htmlFor="rp-period">Occurrence date</label><input id="rp-period" className="input" value={period} onChange={(e) => setPeriod(e.target.value)} placeholder="2026-12-11" /></div>
+            <div className="field"><label htmlFor="rp-period">Occurrence date</label><input id="rp-period" type="date" className="input" value={period} onChange={(e) => setPeriod(e.target.value)} placeholder="2026-12-11" /></div>
             {[{ label: 'Recorded at commitment (parallel)', origin: 'AT_COMMITMENT', prep: true, ran: true }, { label: 'Recorded at commitment (monitored cycle)', origin: 'AT_COMMITMENT', prep: true, ran: false }, { label: 'Recorded during preparation', origin: 'DURING_PREPARATION', prep: false, ran: true }, { label: 'Did not arrive', origin: 'MISSING', prep: false, ran: false }].map((b) => (
               <button key={b.label} type="button" className="btn btn--sm" disabled={busy || !period.trim()} onClick={async () => { const r = await run('recordReplacementObservation', { scope, periodKey: period.trim(), origin: b.origin, beforePreparation: b.prep, preparationRan: b.ran }, 'Evidence recorded.'); if (!r.ok && !r.stale) setErr(r.error.message); else void refresh(); }}>{b.label}</button>
             ))}
@@ -145,4 +146,35 @@ export function ReplaceAtSourcePanel() {
       ) : null}
     </section>
   );
+}
+
+function SharedOwners({stepId}:{stepId:string}){
+  const {view,read,run,busy}=useActions();
+  const [choices,setChoices]=useState<Array<{reviewId:string;title:string}>>([]);
+  const [tasks,setTasks]=useState<Array<{taskKey:string;stepId:string;routineId:string;label:string;ownerActorId:string;status:string}>>([]);
+  const [steps,setSteps]=useState<Array<{id:string;label:string}>>([]);
+  const [other,setOther]=useState('');
+  const [target,setTarget]=useState('');
+  const [err,setErr]=useState('');
+  const refresh=useCallback(async()=>{
+    const r=await read<{tasks:typeof tasks}>('listSharedTasks');
+    if(r.ok)setTasks(r.data.tasks);else setErr(r.error.message);
+  },[read]);
+  useEffect(()=>{void refresh();void read<{routines:typeof choices}>('listRoutines').then(r=>{if(r.ok)setChoices(r.data.routines);});},[read,refresh]);
+  useEffect(()=>{
+    let active=true;
+    setSteps([]);setTarget('');
+    if(other)void read<{config:{steps:typeof steps}}>('openReview',{reviewId:other}).then(r=>{if(active && r.ok)setSteps(r.data.config.steps);});
+    return ()=>{active=false;};
+  },[other,read]);
+  if(!view)return null;
+  return <div className="stack section-gap">
+    {stepId && view.actorRoles.includes('COORDINATOR') && <>
+      <label>Other review<select className="select" value={other} onChange={e=>setOther(e.target.value)}><option value="">Choose…</option>{choices.filter(c=>c.reviewId!==view.reviewId).map(c=><option key={c.reviewId} value={c.reviewId}>{c.title}</option>)}</select></label>
+      <label>Same task<select className="select" value={target} onChange={e=>setTarget(e.target.value)}><option value="">Choose…</option>{steps.map(s=><option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
+      <button className="btn" disabled={busy||!target} onClick={async()=>{const r=await run('proposeSharedLink',{stepId,withRoutineId:other,withStepId:target},'Linked for owner review.');if(r.ok)await refresh();}}>Ask both owners</button>
+    </>}
+    {tasks.filter(t=>t.routineId===view.reviewId && t.ownerActorId===view.actorId).map(t=><div key={t.taskKey}>{t.label} · {t.status.toLowerCase()} {['CONFIRM','DISMISS'].map(decision=><button className="btn" key={decision} disabled={busy} onClick={async()=>{const r=await run('confirmSharedLink',{stepId:t.stepId,taskKey:t.taskKey,decision},'Decision recorded.');if(r.ok)await refresh();}}>{decision==='CONFIRM'?'Confirm same work':'Dismiss'}</button>)}</div>)}
+    {err && <p role="alert">{err}</p>}
+  </div>;
 }

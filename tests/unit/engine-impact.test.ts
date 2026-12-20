@@ -44,9 +44,9 @@ describe('Impact verification ledger formulas', () => {
     expect(res.observedBaselineCostMinutes).toBe(1320);
     expect(res.rawNetTimeReturnedMinutes).toBe(710); // 1320 - 610
     expect(res.rawIncrementOverManualMinutes).toBe(-45); // 565 - 610 (setup erased advantage!)
-    expect(res.verifiedSavingsWithheld).toBe(false);
-    expect(res.verifiedNetTimeReturnedMinutes).toBe(710);
-    expect(res.verifiedIncrementOverManualMinutes).toBe(-45);
+    expect(res.verifiedSavingsWithheld).toBe(true);
+    expect(res.verifiedNetTimeReturnedMinutes).toBeNull();
+    expect(res.verifiedIncrementOverManualMinutes).toBeNull();
     expect(res.onTimeAcknowledgmentRate).toBe(0.5);
     expect(res.onTimeAcknowledgmentDisplay).toBe('1/2 (50%)');
     expect(res.requiredActionsFoundDisplay).toBe('2/2');
@@ -133,4 +133,12 @@ describe('Impact verification ledger formulas', () => {
     expect(withOverhead.breakEvenVsAlternative).toBeNull();
     expect(withOverhead.note).toMatch(/No break-even/);
   });
+});
+
+it('A06 withholds unmatched effort and a modeled manual comparison', () => {
+  const impact=computeImpact({originalCostMinutes:300,bestManualCostMinutes:565,
+    effortEntries:[entry({phase:'BASELINE_ESTIMATE',minutes:300,cycleKey:'2020',actorId:'a'}),entry({minutes:40,cycleKey:'2030',actorId:'b'})],
+    expectedCases:[],predictedCases:[],completedComparableCycles:1,evidenceComplete:true});
+  expect(impact.verifiedNetTimeReturnedMinutes).toBeNull();
+  expect(impact.verifiedIncrementOverManualMinutes).toBeNull();
 });

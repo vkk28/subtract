@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { handleCheckAutomationMode } from '../../src/application/automation.js';
-import { createLiveHarness, makeLiveCtx, seedLiveRoutine } from './helpers.js';
+import { stagePreview, passValidation, createLiveHarness, makeLiveCtx, seedLiveRoutine } from './helpers.js';
 
 async function signAll(h: Awaited<ReturnType<typeof createLiveHarness>>, reviewId: string, instId: string, startRev: number, trial: { planHash: string; cycleKey: string; signatures: Array<{ role: string; scope?: string; requiredActorId: string }> }) {
   let rev = startRev;
@@ -29,17 +29,13 @@ describe('One-cycle trial lifecycle and recovery', () => {
     const coord = makeLiveCtx('inst-1', 'user-coord');
 
     // Freeze & score a run for parallel validation
-    const frozen = await h.service.rehearse(coord, { reviewId: 'live-1', mode: 'LIVE', freezeRun: true });
-    if (!frozen.ok || !frozen.data.frozenRunId) throw new Error('freeze failed');
-    const scored = await h.service.evaluateRun(makeLiveCtx('inst-1', 'user-eval'), { commandId: 'ev1', reviewId: 'live-1', mode: 'LIVE', runId: frozen.data.frozenRunId });
-    expect(scored.ok && scored.data.comparison.allOverallPass).toBe(true);
-
+    const runId=await passValidation(h,'live-1');
     const prop = await h.service.proposeTrial(coord, { commandId: 'p1', expectedRevision: 1, reviewId: 'live-1', mode: 'LIVE', cycleKey: '2026-12-04', startInParallel: true });
     if (!prop.ok || !prop.data.trial) throw new Error('propose failed');
     expect(prop.data.state).toBe('PARALLEL');
     expect(prop.data.trial.instructionsValid).toBe(false);
 
-    const comp = await h.service.completeParallel(coord, { commandId: 'cp1', expectedRevision: prop.data.revision, reviewId: 'live-1', mode: 'LIVE', runId: frozen.data.frozenRunId });
+    const comp = await h.service.completeParallel(coord, { commandId: 'cp1', expectedRevision: prop.data.revision, reviewId: 'live-1', mode: 'LIVE', runId });
     if (!comp.ok || !comp.data.trial) throw new Error('completeParallel failed');
     expect(comp.data.state).toBe('AWAITING_APPROVAL');
 
@@ -48,7 +44,7 @@ describe('One-cycle trial lifecycle and recovery', () => {
     expect(earlyStage.ok).toBe(false);
 
     let rev = await signAll(h, 'live-1', 'inst-1', comp.data.revision, comp.data.trial);
-    const staged = await h.service.stageTrial(coord, { commandId: 'st1', expectedRevision: rev, reviewId: 'live-1', mode: 'LIVE', planHash: comp.data.trial.planHash });
+    const staged = await h.service.stageTrial(coord, { ...await stagePreview(h,'live-1',rev,comp.data.trial.planHash), commandId: 'st1', expectedRevision: rev, reviewId: 'live-1', mode: 'LIVE', planHash: comp.data.trial.planHash });
     if (!staged.ok || !('trial' in staged.data) || !staged.data.trial) throw new Error('stage failed');
     expect(staged.data.state).toBe('STAGING');
     expect(staged.data.trial.instructionsValid).toBe(false);
@@ -75,7 +71,7 @@ describe('One-cycle trial lifecycle and recovery', () => {
       periodKey: '2026-12-04',
       scope: 'west',
       kind: 'ITEMS',
-      subjectIds: ['PROJ-104'],
+      subjectIds: ['PROJ-104'], reviewedSubjectIds:['PROJ-104'],
       evidencePointer: 'Account log checked',
     });
     if (!sub.ok) throw new Error('submitCheck failed');
@@ -98,7 +94,7 @@ describe('One-cycle trial lifecycle and recovery', () => {
 
     // Second commit with DIFFERENT commandId but SAME business effectKey does NOT create a duplicate!
     const c2 = await h.service.commitActions(coord, { commandId: 'cm2', expectedRevision: c1.data.revision, reviewId: 'live-1', mode: 'LIVE', planHash: comp.data.trial.planHash, cycleKey: '2026-12-04', effectKeys: [effKey], previewId, previewRevision: rev });
-    expect(c2.ok).toBe(true);
+    expect(c2.ok).toBe(false);
     expect(h.jira.createCallCount).toBe(beforeCreates + 1);
 
     // Acknowledge follow-up separately from human contact
@@ -114,8 +110,19 @@ describe('One-cycle trial lifecycle and recovery', () => {
     if (!ack.ok || !ack.data.trial) throw new Error('ack failed');
     expect(ack.data.trial.actionIntents.find((a) => a.actionId === followUp.actionId)?.contactedAt).toBeTruthy();
 
+    // Beacon is also required. Acknowledging Harbor alone cannot finish the cycle.
+    const missing=await h.service.closeTrial(coord,{commandId:'partial',expectedRevision:ack.data.revision,reviewId:'live-1',mode:'LIVE',disposition:'COMPLETED'});
+    expect(missing.ok).toBe(false);
+    const base={reviewId:'live-1',mode:'LIVE',cycleKey:'2026-12-04'};
+    const second=await h.service.previewActions(coord,{...base,obligationId:'blocked',subjectIds:['PROJ-102']});
+    if(!second.ok)throw Error(second.error.message);
+    const item=second.data.previews[0]!;
+    const created=await h.service.commitActions(coord,{...base,commandId:'beacon',expectedRevision:ack.data.revision,planHash:comp.data.trial.planHash,effectKeys:[item.effectKey],previewId:second.data.previewId,previewRevision:second.data.revision});
+    if(!created.ok)throw Error(created.error.message);
+    const acknowledged=await h.service.acknowledge(makeLiveCtx('inst-1',item.assigneeId),{...base,commandId:'beacon-ack',expectedRevision:created.data.revision,actionId:item.actionId,markContacted:false});
+    if(!acknowledged.ok)throw Error(acknowledged.error.message);
     // Close -> CLOSED, instructionsValid=false, next cycle defaults to FULL (no silent renewal!)
-    const closed = await h.service.closeTrial(coord, { commandId: 'cl1', expectedRevision: ack.data.revision, reviewId: 'live-1', mode: 'LIVE', disposition: 'COMPLETED' });
+    const closed = await h.service.closeTrial(coord, { commandId: 'cl1', expectedRevision: acknowledged.data.revision, reviewId: 'live-1', mode: 'LIVE', disposition: 'COMPLETED' });
     expect(closed.ok && closed.data.state === 'CLOSED').toBe(true);
     expect((await handleCheckAutomationMode(h.deps, coord, { reviewId: 'live-1', occurrence: '2026-12-04', region: 'north' })).mode).toBe('FULL');
   });
@@ -125,11 +132,11 @@ describe('One-cycle trial lifecycle and recovery', () => {
     await seedLiveRoutine(h, 'live-2', 'inst-1', 'user-coord');
     const coord = makeLiveCtx('inst-1', 'user-coord');
 
-    const prop = await h.service.proposeTrial(coord, { commandId: 'p1', expectedRevision: 1, reviewId: 'live-2', mode: 'LIVE', cycleKey: '2026-12-04' });
+    const prop = await h.service.proposeTrial(coord, { parallelRunId:await passValidation(h,'live-2'), commandId: 'p1', expectedRevision: 1, reviewId: 'live-2', mode: 'LIVE', cycleKey: '2026-12-04' });
     if (!prop.ok || !prop.data.trial) throw new Error('prop failed');
     const hash = prop.data.trial.planHash;
     let rev = await signAll(h, 'live-2', 'inst-1', prop.data.revision, prop.data.trial);
-    const st = await h.service.stageTrial(coord, { commandId: 'st1', expectedRevision: rev, reviewId: 'live-2', mode: 'LIVE', planHash: hash });
+    const st = await h.service.stageTrial(coord, { ...await stagePreview(h,'live-2',rev,hash), commandId: 'st1', expectedRevision: rev, reviewId: 'live-2', mode: 'LIVE', planHash: hash });
     if (!st.ok || !('revision' in st.data)) throw new Error('stage failed');
     rev = st.data.revision;
 
@@ -143,10 +150,10 @@ describe('One-cycle trial lifecycle and recovery', () => {
     // Fresh trial for withdrawal & regional restore
     h.clock.setIso('2026-12-04T12:00:00Z');
     await seedLiveRoutine(h, 'live-3', 'inst-1', 'user-coord');
-    const p3 = await h.service.proposeTrial(coord, { commandId: 'p3', expectedRevision: 1, reviewId: 'live-3', mode: 'LIVE', cycleKey: '2026-12-04' });
+    const p3 = await h.service.proposeTrial(coord, { parallelRunId:await passValidation(h,'live-3'), commandId: 'p3', expectedRevision: 1, reviewId: 'live-3', mode: 'LIVE', cycleKey: '2026-12-04' });
     if (!p3.ok || !p3.data.trial) throw new Error('p3 failed');
     const r3 = await signAll(h, 'live-3', 'inst-1', p3.data.revision, p3.data.trial);
-    const s3 = await h.service.stageTrial(coord, { commandId: 's3', expectedRevision: r3, reviewId: 'live-3', mode: 'LIVE', planHash: p3.data.trial.planHash });
+    const s3 = await h.service.stageTrial(coord, { ...await stagePreview(h,'live-3',r3,p3.data.trial.planHash), commandId: 's3', expectedRevision: r3, reviewId: 'live-3', mode: 'LIVE', planHash: p3.data.trial.planHash });
     if (!s3.ok || !('revision' in s3.data)) throw new Error('s3');
     const a3 = await h.service.activateTrial(coord, { commandId: 'a3', expectedRevision: s3.data.revision, reviewId: 'live-3', mode: 'LIVE', planHash: p3.data.trial.planHash });
     if (!a3.ok) throw new Error('a3');
@@ -168,7 +175,7 @@ describe('One-cycle trial lifecycle and recovery', () => {
     const h = await createLiveHarness();
     await seedLiveRoutine(h, 'live-4', 'inst-1', 'user-coord');
     const coord = makeLiveCtx('inst-1', 'user-coord');
-    const prop = await h.service.proposeTrial(coord, { commandId: 'p4', expectedRevision: 1, reviewId: 'live-4', mode: 'LIVE', cycleKey: '2026-12-04' });
+    const prop = await h.service.proposeTrial(coord, { parallelRunId:await passValidation(h,'live-4'), commandId: 'p4', expectedRevision: 1, reviewId: 'live-4', mode: 'LIVE', cycleKey: '2026-12-04' });
     if (!prop.ok) throw new Error('p4');
     const saved = await h.service.saveVersion(coord, {
       commandId: 'sv4',

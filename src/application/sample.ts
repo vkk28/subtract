@@ -3,7 +3,7 @@ import { choose, compile, digestCanonical } from '@subtract/engine';
 import { buildCommercialBundle, buildHrBundle } from '@subtract/fixtures';
 import type { RoutineHeadRow, RoutineVersionRow, SnapshotPayload, TrialStore } from './ports';
 
-export const DEFAULT_SAMPLE_NOW_ISO = '2026-12-04T11:30:00Z'; // Friday week 8, 90 min before 13:00 cutoff
+export const DEFAULT_SAMPLE_NOW_ISO = '2026-12-04T14:30:00Z'; // Friday week 8, after the 14:00 replies; the next cycle to trial is Dec 11
 export const DEFAULT_HR_SAMPLE_NOW_ISO = '2026-11-09T10:00:00Z';
 
 export const SAMPLE_COMMERCIAL_ROUTINE_ID = 'sample:routine:commercial-friday';

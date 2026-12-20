@@ -54,7 +54,7 @@ export function requireCoordinatorOrBackup(config: RoutineConfig, actorId: strin
 
 export function requireEvaluator(config: RoutineConfig, actorId: string): Participant {
   const p = requireParticipant(config, actorId);
-  if (!hasRole(p, 'EVALUATOR', 'COORDINATOR')) {
+  if (!hasRole(p, 'EVALUATOR') || p.roles.some(r=>r!=='EVALUATOR' && r!=='VIEWER') || actorId===config.coordinatorId || config.scopes.some(s=>s.ownerId===actorId)) {
     throw new AppError(
       'ACCESS_REQUIRED',
       'Only a designated evaluator can seal references or score frozen runs.',

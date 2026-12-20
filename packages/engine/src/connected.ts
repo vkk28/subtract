@@ -677,6 +677,7 @@ export function proposeSourceReplacement(
 
 export type ReplacementStatus = 'COLLECTING' | 'READY_FOR_MONITORED_CYCLE' | 'QUALIFIED' | 'REOPENED';
 export interface ReplacementObservation {
+  evidence?: { snapshotDigest:string; eventIds:string[]; runId:string; cycleRevision?:number };
   periodKey: string;
   recordedAt: string;
   origin: 'AT_COMMITMENT' | 'DURING_PREPARATION' | 'MISSING';

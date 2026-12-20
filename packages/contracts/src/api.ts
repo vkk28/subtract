@@ -40,6 +40,7 @@ export const RESOLVER_COMMANDS = [
   'rehearse',
   'comparePrice',
   'readRun',
+  'evidencePage',
   'sealReference',
   'evaluateRun',
   'proposeTrial',

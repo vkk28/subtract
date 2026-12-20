@@ -349,6 +349,7 @@ export class LocalTrialStore implements TrialStore {
   }
 
   async saveReferenceSet(installationId: string, ref: SealedReferenceSet): Promise<void> {
+    if (ref.id.startsWith('seal-') && this.references.has(this.k(installationId,ref.id))) throw new Error('Already sealed');
     this.references.set(this.k(installationId, ref.id), clone(ref));
     this.persist();
   }

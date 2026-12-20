@@ -15,7 +15,7 @@ function BreakEvenChart({ be }: { be: BreakEvenResult }) {
   const y = (v: number) => h - pad - (v / max) * (h - pad * 2);
   const line = (key: 'targetedCumulative' | 'alternativeCumulative' | 'originalCumulative') => be.points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).join(' ');
   return (
-    <svg className="chart-svg" viewBox={`0 0 ${w} ${h}`} role="img" aria-label="Cumulative staff-minutes by occurrence for the original work, the strongest manual alternative and the targeted plan. The table below has the same numbers." style={{ width: '100%', maxWidth: w }}>
+    <svg className="chart-svg" viewBox={`0 0 ${w} ${h}`} role="img" aria-label="Cumulative staff-minutes by occurrence for the original work, the strongest manual alternative and the targeted plan. The table below has the same numbers." style={{ width: '100%', maxWidth:w }}>
       <line x1={pad} y1={h - pad} x2={w - pad} y2={h - pad} stroke="currentColor" opacity="0.3" />
       <path d={line('originalCumulative')} fill="none" stroke="#8590a2" strokeWidth="2" strokeDasharray="4 3" />
       <path d={line('alternativeCumulative')} fill="none" stroke="#b38600" strokeWidth="2" />
@@ -30,6 +30,8 @@ function BreakEvenChart({ be }: { be: BreakEvenResult }) {
 
 export function ImpactView() {
   const { view, run, read, busy, isSample } = useActions();
+  const [issue,setIssue]=useState('');
+  const [preview,setPreview]=useState('');
   const [phase, setPhase] = useState<Phase>('RECURRING');
   const [category, setCategory] = useState<'OBSERVED' | 'ESTIMATED' | 'MODELED'>('OBSERVED');
   const [minutes, setMinutes] = useState('');
@@ -42,16 +44,17 @@ export function ImpactView() {
   const [missPct, setMissPct] = useState(0);
   const seq = useRef(0);
   const reviewId = view?.reviewId;
-  const startDate = view?.periods[view.periods.length - 1]?.localDate;
+  const startDate = view?.nextOccurrence;
 
   useEffect(() => {
     if (!view || !startDate) return;
+    setBe(null);
     const mine = ++seq.current;
     void (async () => {
       const res = await read<{ breakEven: BreakEvenResult; manualAlternativeSource: string }>('getBreakEven', { startDate: isSample ? '2026-11-06' : startDate, count: 4, oneTimeSetupMinutes: setup, oneTimeValidationMinutes: validation, recurringOverheadMinutes: overhead, missedCheckProbabilityPercent: missPct });
       if (mine === seq.current && res.ok) setBe(res.data);
     })();
-  }, [reviewId, setup, validation, overhead, missPct]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [reviewId,startDate,view?.actorId,view?.revision, setup, validation, overhead, missPct]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!view) return null;
   const { impact, effortEntries, cycleHistory, auditEvents, config } = view;
@@ -107,11 +110,11 @@ export function ImpactView() {
         </div>
         {be ? (
           <>
-            <p role="status" data-testid="break-even-note"><strong>{be.breakEven.netVsAlternative >= 0 ? `Saves ${formatMinutes(be.breakEven.netVsAlternative)} over the strongest manual alternative` : `Costs ${formatMinutes(-be.breakEven.netVsAlternative)} more than the strongest manual alternative`}</strong> over {be.breakEven.points.length} occurrences and {formatMinutes(be.breakEven.netVsOriginal)} against today’s work. {be.breakEven.note}</p>
+            <p role="status" data-testid="break-even-note"><strong>{be.breakEven.netVsAlternative >= 0 ? `Saves ${formatMinutes(be.breakEven.netVsAlternative)} over the strongest manual alternative` : `Costs ${formatMinutes(-be.breakEven.netVsAlternative)} more than the strongest manual alternative`}</strong> over {be.breakEven.points.length} occurrences. Against today’s work it {be.breakEven.netVsOriginal >= 0 ? `saves ${formatMinutes(be.breakEven.netVsOriginal)}` : `costs ${formatMinutes(-be.breakEven.netVsOriginal)} more`}. {be.breakEven.note}</p>
             <BreakEvenChart be={be.breakEven} />
-            <table className="table-wrap section-gap" style={{ width: '100%' }}>
+            <table className="data-table section-gap" style={{ width: '100%' }}>
               <caption className="sr-only">Cumulative staff-minutes</caption>
-              <thead><tr><th scope="col">Occurrence</th><th scope="col">Targeted plan</th><th scope="col">Manual alternative</th><th scope="col">Today’s work</th></tr></thead>
+              <thead><tr><th scope="col">Occurrence</th><th scope="col" className="num">Targeted plan</th><th scope="col" className="num">Manual alternative</th><th scope="col" className="num">Today’s work</th></tr></thead>
               <tbody>{be.breakEven.points.map((p) => <tr key={p.occurrence}><th scope="row">{p.label}</th><td className="num">{p.targetedCumulative}</td><td className="num">{p.alternativeCumulative}</td><td className="num">{p.originalCumulative}</td></tr>)}</tbody>
             </table>
           </>
@@ -134,9 +137,25 @@ export function ImpactView() {
           <div className="field"><label htmlFor="eff-note">Note (optional)</label><input id="eff-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} /></div>
           <button type="submit" className="btn btn--primary" disabled={busy} data-testid="add-effort-btn">Add entry</button>
         </form>
+        {!isSample && view.actorRoles.includes('COORDINATOR') ? <details className="disclosure section-gap"><summary>Import Jira worklogs for {cycleKey}</summary>
+          <label>Issue for {phase.toLowerCase()}<select className="select" value={issue} onChange={e=>{setIssue(e.target.value);setPreview('');}}>
+            <option value="">Choose an issue</option>
+            {config.subjects.map(s=><option key={s.id} value={s.id}>{s.key}</option>)}
+            {view.trial?.actionIntents.filter(a=>a.externalIssueId && a.status==='VERIFIED').map(a=><option key={a.actionId} value={a.externalIssueId}>{a.externalIssueKey}</option>)}
+          </select></label>
+          <button className="btn" disabled={!issue||busy} onClick={async()=>{
+            const r=await read<{from:string;to:string;minutes:number;restricted:number}>('importWorklogs',{cycleKey,commandId:'preview-'+Date.now(),previewOnly:true,mappings:[{issueId:issue,phase}]});
+            if(r.ok) setPreview([issue,phase,cycleKey].join('|')+' · '+r.data.from+' through '+r.data.to+' · '+r.data.minutes+' min · restricted entries skipped '+r.data.restricted);
+            else setFormErr(r.error.message);
+          }}>Preview import</button>
+          {preview.startsWith([issue,phase,cycleKey].join('|')+' · ') && <p>{preview.substring(preview.indexOf(' · ')+3)} <button className="btn" onClick={async()=>{
+            const r=await run('importWorklogs',{cycleKey,mappings:[{issueId:issue,phase}]},'Worklogs checked and imported.');
+            if(r.ok)setPreview('');else if(!r.stale)setFormErr(r.error.message);
+          }}>Import visible entries</button></p>}
+        </details>:null}
         {formErr ? <div className="callout callout--danger" role="alert">{formErr}</div> : null}
         {effortEntries.length > 0 ? (
-          <table className="table-wrap section-gap" style={{ width: '100%' }}>
+          <table className="data-table section-gap" style={{ width: '100%' }}>
             <caption className="sr-only">Effort entries</caption>
             <thead><tr><th scope="col">Cycle</th><th scope="col">Person</th><th scope="col">Phase</th><th scope="col">Kind</th><th scope="col">Minutes</th><th scope="col">Source</th></tr></thead>
             <tbody>{effortEntries.map((e) => <tr key={e.id}><td className="num">{e.cycleKey}</td><td>{actorShortName(config.participants, e.actorId).split(' (')[0]}</td><td>{e.phase.toLowerCase()}</td><td>{e.category.toLowerCase()}</td><td className="num">{e.minutes}</td><td className="muted">{e.evidenceQuality === 'VERIFIED_WORKLOG' ? 'Jira worklog' : e.evidenceQuality.toLowerCase().replace('_', ' ')}</td></tr>)}</tbody>
@@ -148,7 +167,7 @@ export function ImpactView() {
         <section className="card" aria-labelledby="ch-h">
           <h2 id="ch-h" className="card__title">Prior cycles</h2>
           <p className="muted">Completed, expired and restored cycles all stay visible, including failed ones.</p>
-          <table className="table-wrap" style={{ width: '100%' }}>
+          <table className="data-table" style={{ width: '100%' }}>
             <caption className="sr-only">Cycle history</caption>
             <thead><tr><th scope="col">Cycle</th><th scope="col">Outcome</th><th scope="col">Recorded</th></tr></thead>
             <tbody>{cycleHistory.map((c) => <tr key={`${c.cycleKey}-${c.revision}`}><th scope="row" className="num">{c.cycleKey}</th><td>{c.disposition.toLowerCase()}</td><td className="num">{formatIsoShort(c.recordedAt)}</td></tr>)}</tbody>
@@ -158,7 +177,7 @@ export function ImpactView() {
 
       <details className="card disclosure">
         <summary>Diagnostics and audit trail ({auditEvents.length})</summary>
-        <table className="table-wrap" style={{ width: '100%' }}>
+        <table className="data-table" style={{ width: '100%' }}>
           <thead><tr><th scope="col">Rev</th><th scope="col">Operation</th><th scope="col">Person</th><th scope="col">Result</th><th scope="col">Summary</th><th scope="col">Time</th></tr></thead>
           <tbody>{auditEvents.slice(0, 40).map((a) => <tr key={a.id}><td className="num">{a.revision}.{a.ordinal}</td><td className="mono">{a.operation}</td><td>{actorShortName(config.participants, a.actorId).split(' (')[0]}</td><td>{a.result}</td><td>{a.summary}</td><td className="num">{formatIsoShort(a.occurredAt)}</td></tr>)}</tbody>
         </table>

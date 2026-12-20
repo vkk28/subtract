@@ -19,7 +19,7 @@
     "lint": "eslint src packages static/review/src tests scripts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test",
+    "test:e2e": "node scripts/browser-tests.mjs",
     "test:site": "node scripts/test-site.mjs",
     "manifest:reduced": "node scripts/generate-reduced-manifest.mjs",
     "manifest:lint": "node scripts/lint-manifest.mjs",
