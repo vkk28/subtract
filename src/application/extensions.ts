@@ -65,7 +65,7 @@ import { getPlanningSnapshot } from './snapshots';
 export interface ServiceKit {
   deps: ServiceDependencies;
   wrap<T>(ctx: TrustedContext, mode: EnvironmentMode, fn: (correlationId: string) => Promise<{ data: T; meta: CommandResultMeta }>): Promise<CommandResponse<T>>;
-  parse<T>(schema: { safeParse(v: unknown): { success: true; data: T } | { success: false; error: { issues: Array<{ path: Array<string | number>; message: string }> } } }, raw: unknown): T;
+  parse<T>(schema: { safeParse(v: unknown): { success: true; data: T } | { success: false; error: { issues: Array<{ path: PropertyKey[]; message: string }> } } }, raw: unknown): T;
   load(ctx: TrustedContext, mode: EnvironmentMode, reviewId: string, actorId: string): Promise<{ store: TrialStore; tenantKey: string; head: RoutineHeadRow; config: RoutineConfig; nowIso: string }>;
   resolveStore(ctx: TrustedContext, mode: EnvironmentMode): { store: TrialStore; tenantKey: string };
   now(ctx: TrustedContext, mode: EnvironmentMode): string;

@@ -1300,13 +1300,13 @@ export class SubtractService {
     }
   }
 
-  private parseOrThrow<T>(schema: { safeParse(v: unknown): { success: true; data: T } | { success: false; error: { issues: Array<{ path: Array<string | number>; message: string }> } } }, raw: unknown): T {
+  private parseOrThrow<T>(schema: { safeParse(v: unknown): { success: true; data: T } | { success: false; error: { issues: Array<{ path: PropertyKey[]; message: string }> } } }, raw: unknown): T {
     const res = schema.safeParse(raw);
     if (!res.success) {
       const first = res.error.issues[0];
       throw new AppError(
         'VALIDATION_ERROR',
-        `Invalid request${first?.path.length ? ` at ${first.path.join('.')}` : ''}: ${first?.message ?? 'validation failed'}`,
+        `Invalid request${first?.path.length ? ` at ${first.path.map(String).join('.')}` : ''}: ${first?.message ?? 'validation failed'}`,
         { retryable: false },
       );
     }

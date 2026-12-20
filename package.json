@@ -2,7 +2,7 @@
   "name": "subtract-forge-app",
   "version": "1.0.0",
   "private": true,
-  "description": "SUBTRACT \u2014 Compare recurring requests and find the smallest supported change without losing a decision or customer follow-up.",
+  "description": "SUBTRACT — Compare recurring requests and find the smallest supported change without losing a decision or customer follow-up.",
   "engines": {
     "node": ">=22.0.0"
   },
@@ -38,7 +38,7 @@
     "@subtract/engine": "1.0.0",
     "@subtract/fixtures": "1.0.0",
     "luxon": "^3.7.2",
-    "zod": "^3.24.2"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.2",
@@ -54,7 +54,10 @@
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
     "typescript-eslint": "^8.28.0",
-    "vitest": "^3.1.1",
+    "vitest": "^5.1.2",
     "yaml": "^2.7.0"
+  },
+  "overrides": {
+    "prosemirror-view": "1.42.3"
   }
 }
