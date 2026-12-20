@@ -1,15 +1,20 @@
 # SUBTRACT — Installation & Operations Guide
 
-> **Product question:** *What can we stop asking people to do without losing a decision or customer follow-up?*
+## Install from an invitation
 
-SUBTRACT is an installable Atlassian Forge app (Codegeist 2026 — Apps for Business Teams) using multiple-app compatibility (Jira required, Confluence optional), Forge SQL (`mysql`), async events, a 5-minute scheduled trigger, a Rovo agent + read-only actions + MCP server (`price_request`), and an opt-in Automation action.
+Forge production 2.0.0 is deployed. Production link verification is pending. See the [release record](BUILD_STATUS.md) before relying on a particular version.
 
----
+1. Obtain a private SUBTRACT installation invitation from the app owner. For this full build use an organization administrator with Jira installation rights on an isolated site. Check the app name, publisher, destination and permissions against the table below before accepting. Stop if a product, site or scope differs.
+2. Select Jira. If the installer offers Jira alone, start there and verify first use. Add Confluence for passage analysis on an authorized test space. Record exactly which choices were available.
+3. In Jira open **Apps → SUBTRACT**. While SQL provisions, try the isolated sample. Reset it, return to live work and verify that there is no sample routine in your list. A second non-participant should see no new routine after setup.
+4. Use **Start a review** with a disposable project, then follow section 5. Finish the [clean-site checklist](TESTING.md) before allowing any skipped work.
+
+The publisher must check product selection and distribution eligibility in the [Forge console](https://developer.atlassian.com/platform/forge/distribute-your-apps/). The manifest has no paid license flag. Marketplace submission status and sharing settings need separate console confirmation. Keep installation links private.
 
 ## 1. Prerequisites
 
 - **Node.js 22.x or 24.x LTS** recommended locally (Forge runtime is `nodejs24.x`).
-  - *Note:* Local build verification ran on Node `v26.14.0` (Forge CLI 16.1.0 prints a warning on Node 26). Before a production release, verify `npm ci && npm run verify && forge deploy` on Node 24 LTS.
+  - Release verification uses Node 24.24.0 and Forge CLI 16.2.0.
 - **Atlassian Forge CLI** (`@forge/cli` 16.x+) logged in via `forge login`.
 - **Approved non-production Atlassian site** (`ATLASSIAN_TEST_SITE`) with a disposable Jira business project (`SUBTRACT_TEST_PROJECT_KEY`).
 - **Organization administrator** (only required for the **full build** that requests `read:graph:*` Teamwork Graph scopes; see §3 for the reduced-scope build).
@@ -23,8 +28,9 @@ Run the entire deterministic engine and interactive sample locally with zero Jir
 
 ```sh
 npm ci
+npx playwright install chromium
 npm run verify
-npm run dev:sample
+npm --workspace=@subtract/review-ui run dev -- --host 127.0.0.1
 ```
 
 Open `http://127.0.0.1:4173`. Each browser context receives its own isolated `localStorage` namespace. Use the top **Sample** strip to:
@@ -43,23 +49,24 @@ To test degraded modes locally, append query parameters:
 
 ## 3. Scope-to-Operation Table & Reduced-Scope Build
 
-### Full build (`manifest.yml` — 7 scopes)
+### Full build (`manifest.yml` — 8 scopes)
 
 | Scope | Operations | Notes |
 |---|---|---|
 | `storage:app` | Forge SQL (`main`, MySQL) & async events | Single installation-scoped database, 17 ordered migrations (latest `017_create_setup_draft`) |
 | `read:jira-work` | `POST /rest/api/3/search/jql`, `POST /rest/api/3/changelog/bulkfetch`, `GET /rest/api/3/field`, `GET /rest/api/3/project/search`, `GET /rest/api/3/mypermissions`, `GET /rest/api/3/issue/{id}`, `GET /rest/api/3/issue/{id}/worklog`, `GET /rest/api/3/issue/createmeta/...`, `GET /rest/api/3/issue/{id}/transitions` | Always called `asUser()` for interactive reads |
+| `read:jira-user` | Participant lookup | Choose named owners |
 | `write:jira-work` | `POST /rest/api/3/issue`, `POST /rest/api/3/issueLink`, optional `POST /rest/api/3/issue/{id}/transitions` | Always previewed, authorized, correlation-marked, and read-back verified |
 | `read:page:confluence` | `GET /wiki/api/v2/pages/{id}`, `GET /wiki/api/v2/pages/{id}?version=N`, `GET /wiki/api/v2/pages/{id}/versions` | Optional; Confluence compatibility is `required: false` |
 | `read:graph:issue:jira` | Teamwork Graph `jiraWorkItemHierarchy` | Requires org-admin install; bounded to configured projects |
 | `read:graph:page:confluence` | Teamwork Graph `confluencePageLinkedConfluencePages` | Requires org-admin install; max 25 items/page |
 | `read:graph:user:atlassian` | Teamwork Graph `confluencePageOwners` | Requires org-admin install; resolves page owner for cadence confirmation |
 
-> `read:jira-user` is requested on this branch. Setup uses it to resolve and search people (`GET /rest/api/3/user/bulk`, `GET /rest/api/3/user/search`) so a review can name its owners. Adding a scope is a major-version change: a site already running an earlier version must approve the upgrade before the new build takes effect. This has not yet been exercised on a live site.
+> `read:jira-user` is included. Setup uses it to resolve and search people (`GET /rest/api/3/user/bulk`, `GET /rest/api/3/user/search`) so a review can name its owners. Adding a scope is a major-version change: a site already running an earlier version must approve the upgrade before the new build takes effect. This has not yet been exercised on a live site.
 
 ### Reduced-scope build (without Teamwork Graph scopes)
 
-Atlassian requires **organization administrator** installation for `read:graph:*` scopes. Turning off a UI toggle does not remove that manifest requirement. If a test or judging environment cannot grant Graph scopes, generate and deploy a separately registered reduced-scope app from the exact same source:
+[Atlassian requires](https://developer.atlassian.com/platform/teamwork-graph/limitations-and-considerations/) **organization administrator** installation for `read:graph:*` scopes. Turning off a UI toggle does not remove that manifest requirement. If a test or judging environment cannot grant Graph scopes, generate and deploy a separately registered reduced-scope app from the exact same source:
 
 ```sh
 npm run manifest:reduced
@@ -71,70 +78,30 @@ In your submission or pilot notes, state explicitly whether the **full build** o
 
 ---
 
-## 4. Registering, Deploying & Installing on a New Tenant
+## 4. Contributor deployment and upgrades
 
-> **Isolation warning:** If registering a fresh copy, run `forge register` from this repository root using `manifest.template.yml` (which holds the unregistered placeholder sentinel `ari:cloud:ecosystem::app/00000000-0000-4000-8000-000000000000`). Never reuse another project's `app.id`. The primary SUBTRACT app is already registered in `manifest.yml` (`ari:cloud:ecosystem::app/c536ed79-b9a3-4dd6-b896-e4dc56377519`, Developer Space `subtract-2026`). `scripts/deploy-dev.mjs` and `scripts/test-site.mjs` refuse to deploy the placeholder ID or any site outside `ATLASSIAN_TEST_ALLOWLIST`.
+The primary app is already registered. Match the app ID in the repository manifest to the SUBTRACT console and verify the remote before deploying. Use a project-local Forge CLI. For a development install set `ATLASSIAN_TEST_SITE`, `ATLASSIAN_TEST_ALLOWLIST` and `SUBTRACT_TEST_PROJECT_KEY` for a verified SUBTRACT-only site. The guard checks configuration only. Leave existing installations alone if exclusivity is unclear.
 
 ```sh
-# 1. Confirm CLI & identity
-forge --version
-forge whoami
-
-# 2. Register ONCE to replace the placeholder app.id with a real SUBTRACT app ID
-forge register
-
-# 3. Configure approved non-production target
-export ATLASSIAN_TEST_SITE="your-dev-sandbox.atlassian.net"
-export ATLASSIAN_TEST_ALLOWLIST="your-dev-sandbox.atlassian.net"
-export SUBTRACT_TEST_PROJECT_KEY="SUBTEST"
-
-# 4. Build, lint, and deploy to development
-npm run build
-forge lint
-forge deploy --environment development
-
-# 5. Install on Jira (required) and Confluence (optional)
-forge install --environment development --product jira --site "$ATLASSIAN_TEST_SITE"
-forge install --environment development --product confluence --site "$ATLASSIAN_TEST_SITE"
-# Skip the Confluence install line when testing Jira-only behavior.
-
-# 6. Verify site guard & run the live checklist
 npm run test:site
+npm run verify:full
+forge deploy --environment development
+forge install --environment development --product jira --site "$ATLASSIAN_TEST_SITE"
 ```
 
-### `app.rovo` Metadata (5 Jan 2027 Requirement)
+For an existing site, record its installed major, deployed source, open cycles and fallback owners first. Restore original duties and close outstanding tasks before an incompatible change. Keep an approved record of configuration and audit references under the site's retention controls. Review new scopes in app management and approve the upgrade for each installed product. Contributors can use `forge install --upgrade --environment development --product jira --site "$ATLASSIAN_TEST_SITE"` on their dedicated development site. Repeat for Confluence only if installed.
 
-`manifest.yml` and `manifest.template.yml` declare the required `app.rovo` metadata block (`rovo:mcp` requirement effective **5 Jan 2027**):
-
-```yaml
-  rovo:
-    tag: subtract
-    description: Compare recurring requests and find the smallest supported change.
-    keywords:
-      - reports
-      - effort
-      - handoff
-      - review
-```
-
-Atlassian's live `forge lint` validator accepts this block with **0 errors, 0 warnings** (`No issues found.`). Because bundled `@forge/manifest` `<= 13.11.x` omits `app.rovo` from its offline JSON schema, `scripts/lint-manifest.mjs` enforces `app.rovo`'s own limits (`tag <= 8`, `description <= 100`, combined `keywords <= 50`) directly before running full `forge lint`.
-
----
+If provisioning stops, keep manual work in place, retry readiness and inspect the migration job using its correlation ID. Versions 011–017 add response records, capture parts, archive, shared tasks, notifications, retention tombstones and setup drafts. Check existing history and new draft writes after the last migration. Never delete tables or uninstall to retry. Roll forward with a compatible fix using the same app and environment. Rebuild from the last known working source only after checking compatibility with the current schema. Repeat the restricted-user and Automation FULL tests before restarting trials.
 
 ## 5. First-Run SQL Provisioning & Configuration
 
 1. On install or upgrade, `subtract-lifecycle-trigger` queues a serialized migration job on `subtract-migrations` (and the 5-minute `subtract-recovery-sweep` scheduled trigger checks readiness for missed runs and minor upgrades).
-2. While Forge SQL provisions and runs the 10 idempotent migrations (`001_create_routine_head` through `010_create_job_checkpoint`), the **My Jira** tab shows **Preparing workspace** with a **Retry provisioning check** button and direct access to the bundled offline sample.
+2. While Forge SQL provisions and runs 17 migrations (`001_create_routine_head` through `017_create_setup_draft`), the **My Jira** tab shows **Preparing workspace** with a **Retry provisioning check** button and direct access to the bundled offline sample.
 3. Once ready, open **Apps → SUBTRACT** in Jira:
-   - Choose **My Jira**, pick an authorized Jira project, and explicitly map:
-     - **Status field** and which status IDs mean blocked.
-     - **Tracked date field** (e.g. `duedate` or custom Promised date — no silent fallback to similarly named fields).
-     - **Scope / region field**.
-   - **Create & open routine.** The creator becomes Coordinator and owner of the default scope. The routine list shows only routines you participate in.
-   - In the live review, use **Live Jira capture → Capture Jira history** (and **Refresh capture** later). It reads the mapped fields and their changelog as you and never writes to Jira. The capture window is the weekly period that contains now.
-   - In **Rehearse**, confirm where the tracked date's edits come from (**Independent / Only during prep / Unsure**).
-   - In **Trial**, start in **parallel validation** to collect evidence (submit the scoped check reply), then propose for approval, sign, **Preview & stage** replacement tasks, and **Activate**. **Restore original work** is always available.
-   - Assign **approval roles** (Coordinator, Producers per scope, Recipients, Finance close owner) and a **recovery owner / backup** with a manual fallback instruction independent of Forge scheduling.
+   - Name the output, audiences and close requirement. Map the exact project, group values and promised date. Preview field values and resolve missing or ambiguous groups. Assign distinct producers, recipients, evaluator, Finance and backup. Save a draft and check it after reload.
+   - Confirm cadence, local cutoff, delivery and manual fallback. Create the routine. Capture Jira history, resolve gaps and obtain owner confirmation of where edits originate.
+   - Freeze closed dates in Validation. A separate evaluator must enter the complete reference, including quiet dates, and compare results. Keep full work during parallel validation. Any miss requires correction and fresh evidence.
+   - For a later occurrence verify the plan and signatures, preview and stage the Jira tasks, check their assignees and only then activate. On loss of evidence, restore original work and confirm each owner resumed. If the app is unavailable use the independent manual fallback.
 4. **Confluence:** select a phrase on a page → toolbar overflow (`…`) → **Price this request**. The dialog opens your most recently updated live routine (a picker appears when you have several). **Save wording reference** binds the phrase to the current page version. **Find linked pages (Teamwork Graph)** suggests linked pages, and only a page's owner can confirm or dismiss the dependency.
 5. **Rovo:** in Rovo chat, `@SUBTRACT Reviewer` can run the read-only `price_request` and `explain_gap` actions on reviews you participate in.
 

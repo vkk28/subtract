@@ -1,141 +1,111 @@
 <p align="center">
-  <img src="static/review/public/subtract-logo.svg" alt="SUBTRACT logo: a check mark inside a rounded square" width="96" height="96">
+  <img src="static/review/public/subtract-logo.svg" width="72" height="72" alt="SUBTRACT">
 </p>
 
 <h1 align="center">SUBTRACT</h1>
 
-<p align="center"><strong>Can we retire five Friday reports without missing a customer promise?</strong></p>
+**Can we stop preparing five Friday reports without losing a customer promise?**
 
-<p align="center">
-  An Atlassian Forge app for Jira, Confluence and Rovo, built for <strong>Codegeist 2026</strong> (Apps for Business Teams).
-</p>
+On December 4, a 45-minute shortcut drops Harbor from the call list. One question to the West team brings Harbor back.
 
-Team leads and operations coordinators use SUBTRACT to decide which recurring work can stop. It prices the work, shows which evidence would disappear if it stopped, and runs the smaller plan for one reversible cycle with every affected owner's approval. A missing answer sends the work back to the original routine.
+![Synthetic Friday review. The selected 45-minute plan misses Harbor, keeps Beacon and offers a 15-minute West check.](docs/images/decision-screen.png)
 
-**Contents:** [The consequence](#the-consequence) · [Why the numbers can be trusted](#why-the-numbers-can-be-trusted) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Install on a Forge site](#install-on-a-forge-site) · [Troubleshooting](#troubleshooting) · [Verify the claims](#verify-the-claims) · [Limits](#limits)
+SUBTRACT is an Atlassian Forge app for business teams. It replays what people would have known if they had stopped doing a task. A coordinator can see who would miss a decision, test a smaller routine and ask its owners to approve one occurrence.
 
----
+[Try the sample](#try-the-sample) · [Install on Jira](#install-on-jira) · [Release evidence](docs/BUILD_STATUS.md)
 
-## The consequence
+## The edit hidden inside the report
 
-<p align="center">
-  <img src="docs/images/decision-screen.png" alt="The SUBTRACT decision screen in the synthetic sample. Three plans are compared: current work at 5 h 30 min, the cheapest rejected plan at 45 min, and the smallest supported plan at 1 h." width="860">
-  <br><em>Decision screen, synthetic sample data. Nothing here comes from a real customer.</em>
-</p>
+*All names, dates and results in this walkthrough are synthetic.*
 
-The sample is a weekly regional campaign update. Five leads each spend an hour preparing a pack, and two coordinators spend 15 minutes each on a leadership slide and an operations digest. That is **5 h 30 min** a Friday.
+Maya leads West. She learns that Harbor’s promised date has moved from **December 11 to December 18**. She records the change in Jira while preparing the weekly pack. The account lead calls customers whose dates moved.
 
-1. **Dropping one report saves less than it seems.** The other audience still needs all five packs, so the cost falls only from 330 to 315 minutes.
-2. **The obvious replacement looks safe and is not.** A review of past Jira history matches the follow-up list in 8 of 8 weeks at **45 min**. But Maya, the West lead, copies promised dates from her account log into Jira *only while preparing the pack*. Cancel the pack and that edit never happens. Harbor's promised date moves from Dec 11 to Dec 18, and Harbor drops off the follow-up list.
-3. **The targeted check fixes it.** One 15-minute question to West keeps the date change visible. Four leads skip their packs, and the smallest supported plan costs **60 min**.
-4. **The month-end exception holds.** Month-end close needs full detail, so that cycle costs **310 min**, not 60. Pricing the phrase "every Friday" across four Fridays adds **+750 min (12 h 30 min)**.
+![The missing West edit leaves December 11 in Jira. Harbor is dropped while Beacon stays on the list.](docs/images/harbor-dropped.png)
 
-The same engine handles a different domain. The HR equipment-receipt check in the sample workspace uses no commercial logic, and it is a transfer test of the same code.
+Remove the pack and that edit disappears too. A history review still sees December 11. It finds Beacon because the blocked status was already visible, but it has no reason to flag Harbor. The shortcut matches seven of eight weekly lists and still fails the decision that matters.
 
-## Why the numbers can be trusted
+Choose **Add West check**. Maya’s reply supplies the missing change for this occurrence. Harbor returns to the call list. Beacon stays put. The reply leaves the Jira date untouched.
 
-All figures below are **modeled** from the configured routine. None is measured in a live team. The sample is synthetic.
+| Ordinary Friday | Minutes | What changes |
+|---|---:|---|
+| Five packs and both outputs | 330 | Today’s routine |
+| Drop one output | 315 | Five teams still prepare their packs |
+| Review history alone | 45 | Harbor disappears |
+| Review history and ask West | **60** | Both follow-ups survive |
+| Check every group and share a snapshot | 85 | The strongest manual alternative in this example |
 
-| Item | Per | Unit | Modeled value | Source |
-|---|---|---|---|---|
-| Today's routine | Friday | minutes | 330 | 5 × 60 + 2 × 15 |
-| Drop one report only | Friday | minutes | 315 | the other audience still needs all five packs |
-| History review alone | Friday | minutes | 45, **rejected** | misses West's edit; fails the coverage check |
-| History review plus West check | Friday | minutes | 60 | smallest plan that covers every requirement |
-| Month-end close | cycle | minutes | 310 | five full packs plus a 10-minute snapshot |
-| "Every Friday" request change | four Fridays | minutes | +750 | priced per date, not per name |
+At month-end, Finance needs full detail from every group. The plan keeps all five packs and a shared snapshot for **310 minutes**. A request for that detail *every Friday* would add 250 minutes on each ordinary date, taking November from 490 to 1,240 minutes. [Check the replay and calendar arithmetic](tests/unit/engine-golden.test.ts).
 
-A second, multi-owner routine built from the setup answers on a fresh site prices 210 minutes of original work, 35 minutes on an ordinary date, 190 minutes on a close date, and 295 minutes over three ordinary dates plus one close ([test](tests/regression/r08-fresh-site.test.ts)). Each plan's cost includes the check questions it adds.
+## Would you spend 90 minutes to save 75?
 
-**Measured outcomes: none yet.** No supervised pilot has been run, so no measured saving is claimed. The impact ledger keeps modeled and recorded effort apart, and shows a result as withheld when the evidence is missing. The protocol is in [docs/PILOT.md](docs/PILOT.md). Self-reported effort is never presented as verified work-log time.
+The fair comparison is against what an experienced coordinator could redesign without the app. Count the same four Fridays in November 2026, including the close on the 27th.
 
-## How it works
+| Modeled minutes | Nov 6, 13 and 20 | Nov 27 | Total |
+|---|---:|---:|---:|
+| Today | 3 × 330 | 330 | 1,320 |
+| Manual redesign | 3 × 85 | 310 | 565 |
+| Targeted check | 3 × 60 | 310 | 490 |
 
-```mermaid
-flowchart LR
-  A[Jira and Confluence evidence] --> B[Plan: price and check coverage]
-  B --> C[Independent validation against a sealed reference]
-  C --> D[Every affected owner approves one cycle]
-  D --> E[Preview, then Jira action]
-  E --> F{Answer on time?}
-  F -- yes --> G[Smaller work in force]
-  F -- no --> H[Original work restored]
-  G --> I[Recorded outcome]
-  H --> I
-```
+The targeted plan costs 830 fewer minutes than today. Its advantage over the manual redesign is just **75 minutes**. Give setup 90 extra minutes and the total rises to 580. **The manual plan wins by 15 minutes.**
 
-- **Three places to work.** *My work* lists what is waiting for you. *Decisions* compares plans and what each would miss. *Trials & results* shows the cycle in force and the recorded outcome.
-- **Evidence before savings.** The engine traces each requirement from its source to the evidence left behind. A plan that drops the only source of a fact is rejected, however cheap.
-- **Independent validation.** In a live site the person who evaluates a trial cannot be its creator or the person who sealed the reference.
-- **Jira writes are previewed and reserved.** Each write is claimed before it is sent, so a retry cannot create a duplicate. Follow-ups need a server-issued preview.
-- **Rovo.** Two actions, *Compare schedules* and *Explain what would be missed*, answer from the same engine. If the anchor date or request is missing, Rovo asks instead of guessing.
-- **Privacy.** Data stays in Forge SQL for the installation. Each person sees only the groups they own. Archive keeps history. Purge deletes it, leaves a tombstone, and is blocked while a cycle is in force. See [docs/PRIVACY.md](docs/PRIVACY.md).
-- **Sample mode is isolated.** It runs in the browser on synthetic data and cannot write to Jira.
+![Break-even forecast with 90 minutes of setup. The targeted plan costs 580 minutes against 565 for the manual plan.](docs/images/break-even.png)
 
-## Quick start
+These are forecasts. No supervised business pilot has run. The [two-team worksheet](docs/PILOT.md) records the manual proposal before recommendations, then tracks overhead, missed actions and recovery. [Impact tests](tests/unit/engine-impact.test.ts) check when evidence is too weak to claim savings.
 
-Prerequisites: Node.js 22 or later (24 LTS is the Forge target) and npm.
+## Try the sample
+
+Use Node 24 and npm. From a new directory with an unused loopback port 4173, run
 
 ```sh
-git clone <this repository>
-cd SUBTRACT
+git clone https://github.com/vkk28/subtract.git
+cd subtract
 npm ci
-npm run dev:sample
+npm --workspace=@subtract/review-ui run dev -- --host 127.0.0.1
 ```
 
-Open the printed local address. **Expected first result:** a dark top strip labeled *Sample*, three destinations, and under *Decisions* the three plan cards (5 h 30 min, 45 min rejected, 1 h smallest supported).
+Open the local URL printed by Vite. The standalone sample uses synthetic records and cannot write to Jira.
 
-To run every credential-free check (typecheck, lint, tests, build, manifest check, browser tests):
+1. Open **Decisions** and select the December 4 replay. Compare **Cheapest rejected** with **Add West check**.
+2. In **What if**, change the assumption about when West records the date. Inspect which work returns.
+3. Open **Trials & results → Results**. Find **Is it worth it?** and enter 90 minutes of setup. Compare the final totals.
+
+For a repeatable check, stop the sample and run
 
 ```sh
 npx playwright install chromium
 npm run verify
 ```
 
-## Install on a Forge site
+The [browser tests](tests/e2e) include a second scenario built from an empty store. Three producers answer separately. The [four-session test](tests/e2e/shared.spec.ts) checks a 210-minute routine, a 35-minute ordinary plan and a 190-minute close. It uses a simulated Forge host.
 
-Prerequisites: a Forge developer account, the Forge CLI, and a Jira site you are authorized to test on. Confluence is optional.
+## Install on Jira
 
-There are two builds from the same source:
+**Forge production 2.0.0** was deployed from [2f81c58](https://github.com/vkk28/subtract/commit/2f81c5834eace70af88ee9e3f77a06ebeadcddf8). Sharing and a clean installation by an independent administrator are still unverified.
 
-| Build | Scopes | Needs |
-|---|---|---|
-| Full (`manifest.yml`) | Jira, Confluence, Teamwork Graph and `read:jira-user` | An organization admin to approve the `read:graph:*` scopes |
-| Reduced (`npm run manifest:reduced`) | Without Teamwork Graph | A separately registered app; set `SUBTRACT_GRAPH_DISABLED=true` |
+The full build requests Teamwork Graph scopes. An organization administrator with Jira installation rights should follow the [invitation and upgrade guide](docs/INSTALL.md), check the eight scopes, open **Apps → SUBTRACT** and try the isolated sample while storage provisions. Confluence adds passage pricing. Review [data handling](docs/PRIVACY.md) before connecting a real project.
 
-`read:jira-user` is new on this branch. A site on an earlier version must approve it as a major-version upgrade. Registration, deployment and the install checklist are in [docs/INSTALL.md](docs/INSTALL.md).
+## What permits a team to stop?
 
-## Troubleshooting
+A price is a proposal. The original work stays in force while people test it in parallel. A separate evaluator supplies the expected follow-ups for frozen dates. A missed case blocks approval.
 
-| Symptom | Cause and fix |
-|---|---|
-| `npm run verify` fails at the browser step | Run `npx playwright install chromium`. |
-| Port 4173 is busy | Stop the other server. The browser tests start their own on that port. |
-| The app says storage is still being set up | Forge SQL migrations are running. Wait a minute and reload. |
-| A live page shows an error and "Open the sample instead" | Live mode never falls back to sample data on its own. Retry, or check that your account can see the Jira project. |
-| Setup cannot find a person | The app needs the `read:jira-user` scope approved on the site. |
-| `forge lint` is skipped | It needs Forge credentials. Run `npm run verify:full` after `forge login`. |
+```mermaid
+flowchart TD
+  A[Jira history and owner answers] --> C[Replay by date]
+  B[Confluence requirements] --> C
+  C --> D[Freeze cases and predictions]
+  D --> E{Independent comparison passes?}
+  E -->|No| F[Keep original work]
+  E -->|Yes| G[Collect signatures for one date]
+  G --> H[Preview and verify Jira tasks]
+  H --> I{Current authority and evidence?}
+  I -->|Yes| J[Run checks and assign follow-ups]
+  I -->|No or expired| K[Restore affected work]
+  J -->|Check fails| K
+  J --> L[Review acknowledgments and effort]
+  K --> L
+  L --> M[Compare with the manual plan]
+```
 
-## Verify the claims
+Rovo and MCP expose read-only pricing and gap explanations. Automation checks the current occurrence and defaults to FULL when authority cannot be verified. The team retains a manual fallback. No customer is contacted automatically.
 
-| Claim | Where to check |
-|---|---|
-| Eleven trust fixes, one named test group each | [tests/regression/r01-r11.test.ts](tests/regression/r01-r11.test.ts) |
-| Fresh-site totals from four setup answers | [tests/regression/r08-fresh-site.test.ts](tests/regression/r08-fresh-site.test.ts) |
-| Wording, shared work, retirement and change detection | [tests/regression/connected-flows.test.ts](tests/regression/connected-flows.test.ts) |
-| Engine is pure, deterministic, and has a second domain | [tests/unit/](tests/unit/) (`engine-purity`, `engine-golden`, `engine-hr`) |
-| Accessibility, narrow screens, logo sizes, isolation | [tests/e2e/review.spec.ts](tests/e2e/review.spec.ts) |
-| What was run and what was not | [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md), [docs/TESTING.md](docs/TESTING.md) |
-
-Last local run: 137 unit, contract, integration and regression tests and 18 browser tests passed. CI runs the same `npm run verify` ([workflow](.github/workflows/ci.yml)); it has not yet run on GitHub.
-
-## Limits
-
-- **Deployed to `development` as 3.0.0 and the demo-site installation is upgraded, but no live walkthrough has been run on it.** The earlier live Jira, Confluence, Rovo and Automation behavior was observed on an earlier build. It has not been repeated on this code, and authenticated `forge lint` has not been run on the new manifest.
-- **No measured outcomes** and no pilot. Every saving shown is modeled.
-- A 151-issue capture was measured only against in-memory adapters (about 16 ms, review payload about 714 KiB). Capture time against a real Jira site is not measured.
-- Real trial expiry, a `SKIP` output and Rovo Studio MCP have not been observed live.
-
-## Repository map
-
-`packages/contracts` (schemas) · `packages/engine` (pure decision engine) · `packages/fixtures` (synthetic cases) · `src/application` (service, authorization, trial state machine) · `src/adapters` (Forge and local) · `src/db/migrations` · `static/review` (React Custom UI) · `docs/` · `tests/`
+[Validation rules](src/application/validation.ts) · [Recovery tests](tests/integration/trial-lifecycle.test.ts) · [Volume tests](tests/regression/capture-budget.test.ts) · [Known limits](docs/BUILD_STATUS.md) · [Verification map](PROGRESS.md)
