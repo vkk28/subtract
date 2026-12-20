@@ -1,10 +1,23 @@
 # SUBTRACT — Impact & Pilot Evaluation Protocol
 
-> Status: no pilot has been run. Every effort figure in this repository is modeled from the configured routine. Do not quote a measured saving until a supervised pilot records one.
+> No live business pilot has run. All sample effort figures are synthetic. The December sandbox walkthrough collected no time measurements.
 
-> **Current status:** No supervised live business-team pilot has been run yet. Sample-workspace numbers are **synthetic modeled/fixture results** from the §7 reference case. The 2026-12-18 live checks in a disposable `SUBTEST` sandbox (5 seeded tasks, one-scope routine, 100 min modeled over 4 cycles) verified behavior, not business outcomes, and recorded no effort entries. Never report synthetic or sandbox figures as measured pilot outcomes.
+## Two-team worksheet
 
----
+Make a separate private copy for each consenting operations team. Use different Jira configurations and pseudonymous IDs. Before revealing the recommendation, record consent scope and date, configuration version, case inclusion rules, fallback time, independent evaluator and the coordinator’s best manual alternative. Run parallel first. Keep synthetic exercises on a separate sheet.
+
+| Team | Project mapping and period | Baseline minutes and people | Manual design and cost | Freeze and seal references | Exceptions and disposition |
+|---|---|---|---|---|---|
+| A | | | | | |
+| B | | | | | |
+
+Repeat this row for each actor and task on each date. Preserve worklog revisions and evidence references privately.
+
+| Date and role | Task and phase | Minutes and evidence | Required and predicted actions | Due and acknowledged | Correction, fallback and outcome |
+|---|---|---|---|---|---|
+| | | | | | |
+
+For each team mark ordinary, close, quiet, moved then reversed, late reply, unexpected consumer and held-out genuine exception as observed, absent or unknown. Record misses, false alerts, delays and withdrawal reasons. Stop reductions after a miss. Compare only matched cohorts. Reconcile changed or deleted worklogs manually. Report incremental costs against both alternatives, including zero or negative results. The current live ledger lacks a complete independently verified historical join, so keep verified savings withheld.
 
 ## 1. Blind Comparison & Validation Rules
 
