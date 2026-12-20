@@ -1,3 +1,4 @@
+import { digestCanonical } from './hashing';
 import { getPlanningSnapshot } from './snapshots';
 import type { AuditEvent, TrialState } from '@subtract/contracts';
 import { choose, compile, replay } from '@subtract/engine';
@@ -224,7 +225,21 @@ export async function runOverdueRecoverySweep(
           nextDueAt: trial.expiresAt,
           updatedAt: nowIso,
         });
-        if (res.updated) flagged++;
+        if (res.updated) {
+          flagged++;
+          const cfg=(await deps.store.getVersion(head.installationId,head.routineId,head.activeConfigVersion))?.config;
+          for(const scope of missingScopes){
+            const group=cfg?.scopes.find(s=>s.id===scope);
+            for(const recipientId of new Set([group?.ownerId ?? head.coordinatorId,trial.recoveryOwnerId])){
+              await deps.store.claimNotification(head.installationId,{
+                dedupeKey:digestCanonical([head.routineId,trial.cycleKey,scope,'CHECK_MISSING',recipientId]),
+                recipientId,routineId:head.routineId,kind:'CHECK_MISSING',urgency:'URGENT',status:'OPEN',
+                title:'Resume original work for '+(group?.label ?? scope)+' and confirm with the backup. The check is overdue.',
+                dueAt:trial.latestFallbackStart,createdAt:nowIso,updatedAt:nowIso,
+              });
+            }
+          }
+        }
       }
     }
   }

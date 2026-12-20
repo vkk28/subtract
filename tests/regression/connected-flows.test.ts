@@ -242,6 +242,9 @@ describe('§14 follow-up and My work', () => {
     h.clock.setIso('2026-12-04T14:45:00Z');
     const sweep = await runOverdueRecoverySweep(h.deps);
     expect(sweep.flagged).toBe(1);
+    expect((await runOverdueRecoverySweep(h.deps)).flagged).toBe(0);
+    const alerts=await h.store.listNotifications('inst-1','user-west');
+    expect(alerts.filter(n=>n.kind==='CHECK_MISSING')).toHaveLength(1);
     // Only West (the CHECK group) reverts; North still has its verified SKIP… until expiry.
     h.clock.setIso('2026-12-04T15:06:00Z');
     expect((await handleCheckAutomationMode(h.deps, coord, { reviewId: 'gate', region: 'west' })).mode).toBe('FULL');

@@ -16,7 +16,7 @@ export function projectReview(view: ReviewViewPayload, actor: Participant, detai
     view.cycleHistory=[];
     view.config={...cfg, concerns:cfg.concerns.filter(c=>c.actorId===actor.actorId),
       discoveryLinks:cfg.discoveryLinks.filter(l=>l.ownerActorId===actor.actorId),
-      confluenceBindings:cfg.confluenceBindings.filter(b=>b.ownerActorId===actor.actorId),
+      confluenceBindings:cfg.confluenceBindings.filter(b=>b.ownerActorId===actor.actorId || cfg.requirements.some(r=>b.requirementIds.includes(r.id) && (r.ownerActorId ?? r.recipientActorId)===actor.actorId)),
       subjects:cfg.subjects.filter(s=>!scoped || actor.scopes.includes(s.scope)).map(s=>({...s,metadata:{}}))};
     view.impact=computeImpact({originalCostMinutes:view.impact.originalCostMinutes,bestManualCostMinutes:view.impact.bestManualCostMinutes,
       effortEntries:view.effortEntries,expectedCases:null,predictedCases:[],evidenceComplete:false});

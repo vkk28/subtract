@@ -67,3 +67,23 @@ describe('§13 replace the last check at its source (service)', () => {
     expect(shared.ok && shared.data.tasks).toHaveLength(0);
   });
 });
+
+it('withdraws a legacy replacement without traceable evidence and alerts its owner once',async()=>{
+  const h=await createLiveHarness();
+  await seedLiveRoutine(h,'legacy','inst-1');
+  const head=(await h.store.getHead('inst-1','legacy'))!;
+  const cfg=(await h.store.getVersion('inst-1','legacy',head.activeConfigVersion))!.config;
+  const rule=cfg.sourceRules.find(r=>r.origin==='INDEPENDENT' && cfg.scopes.some(s=>s.id===r.scope && s.ownerId))!;
+  const owner=cfg.scopes.find(s=>s.id===rule.scope)!.ownerId!;
+  const at='2026-11-27T17:00:00Z';
+  await h.store.saveSharedTask('inst-1',{taskKey:'replace:legacy:'+rule.scope,routineId:'legacy',stepId:rule.id,
+    status:'CONFIRMED',confirmedBy:owner,ownerActorId:owner,label:'Legacy source',updatedAt:at,kind:'REPLACEMENT',
+    replacement:{scopeId:rule.scope,sourceRuleId:rule.id,previousOrigin:'REQUIRES_STEP',startedBy:owner,startedAt:at,
+      observations:[],status:'QUALIFIED',appliedAt:at}});
+  await h.service.sweepReplacements('inst-1');
+  await h.service.sweepReplacements('inst-1');
+  const next=(await h.store.getHead('inst-1','legacy'))!;
+  const version=(await h.store.getVersion('inst-1','legacy',next.activeConfigVersion))!;
+  expect(version.config.sourceRules.find(r=>r.id===rule.id)).toMatchObject({origin:'REQUIRES_STEP',confirmed:false});
+  expect((await h.store.listNotifications('inst-1',owner)).filter(n=>n.kind==='SOURCE_MISSING')).toHaveLength(1);
+});

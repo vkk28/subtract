@@ -1,3 +1,4 @@
+import { SubtractService } from '../application/service';
 import { makeOpaqueId } from '../application/errors';
 import { runRetentionSweep } from '../application/extensions';
 import { runOverdueRecoverySweep } from '../application/jobs';
@@ -38,6 +39,11 @@ export async function scheduledSweep(
     return { expired: 0, flagged: 0, purged: 0 };
   }
   const recovery = await runOverdueRecoverySweep(deps);
+  try {
+    await new SubtractService(deps).sweepReplacements(installationId);
+  } catch {
+    console.error(JSON.stringify({level:'error',event:'replacement_recheck_failed'}));
+  }
   // Retention is installation-scoped and retryable; a failure here never blocks expiry enforcement above.
   try {
     const retained = await runRetentionSweep(deps, installationId);

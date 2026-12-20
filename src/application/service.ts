@@ -1355,6 +1355,10 @@ export class SubtractService {
 
 
   /** Protected helpers exposed to extension command modules. */
+  sweepReplacements(installationId:string) {
+    return Ext.sweepReplacements(this.kit(),installationId);
+  }
+
   private kit(): ServiceKit {
     return {
       deps: this.deps,
@@ -2168,13 +2172,15 @@ export class SubtractService {
         const link = config.discoveryLinks.find((l) => l.id === input.discoveryLinkId);
         if (!link) throw new AppError('NOT_FOUND', 'Discovery link not found.', { retryable: false });
         // Only the discovered owner alters the binding requirement (M5 exit check!).
-        if (link.ownerActorId && link.ownerActorId !== actorId) {
+        if (link.ownerActorId !== actorId) {
           throw new AppError(
             'ACCESS_REQUIRED',
             `Only the linked checklist/page owner can confirm or dismiss this requirement.`,
             { retryable: false, nextAction: `Ask ${link.ownerDisplayName ?? link.ownerActorId} to answer the cadence question.` },
           );
         }
+        if(link.status!=='SUGGESTED' || !['BINDING_WEEKLY','BINDING_CLOSE_ONLY','DISMISS'].includes(input.decision))
+          throw new AppError('VALIDATION_ERROR','Only a pending use can be confirmed or dismissed.',{retryable:false});
         const statusMap = {
           BINDING_WEEKLY: 'CONFIRMED_BINDING' as const,
           BINDING_CLOSE_ONLY: 'CONFIRMED_CLOSE_ONLY' as const,
@@ -2185,7 +2191,9 @@ export class SubtractService {
         // Resolve the exact requirements this link governs: explicit mapping, existing source binding, or new ones.
         const linked = (r: RoutineConfig['requirements'][number]) =>
           Boolean(r.sourceRef) && (link.toAri.includes(r.sourceRef!) || r.sourceRef === link.id);
-        let targetIds = input.mapToRequirementIds ?? config.requirements.filter(linked).map((r) => r.id);
+        let targetIds = input.decision==='DISMISS' ? [] : input.mapToRequirementIds ?? config.requirements.filter(linked).map((r) => r.id);
+        if(config.requirements.some(r=>targetIds.includes(r.id) && (r.ownerActorId ?? r.recipientActorId)!==actorId))
+          throw new AppError('ACCESS_REQUIRED','Map only requirements you own.',{retryable:false});
         for (const id of targetIds) {
           if (!config.requirements.some((r) => r.id === id)) throw new AppError('NOT_FOUND', 'A mapped requirement does not exist in this review.', { retryable: false });
         }

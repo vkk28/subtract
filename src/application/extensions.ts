@@ -516,6 +516,7 @@ export function getMyWork(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
     const { store, tenantKey } = kit.resolveStore(ctx, input.mode);
     const nowIso = kit.now(ctx, input.mode);
     const items: WorkItem[] = [];
+    const visible=new Map<string,RoutineConfig>();
     for (const head of await store.listHeads(tenantKey)) {
       if (head.environment !== input.mode) continue;
       if (await store.getArchive(tenantKey, head.routineId)) continue;
@@ -529,6 +530,7 @@ export function getMyWork(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
         if (!ok) continue; // revoked source access: nothing from this routine is listed
       }
       const t = head.controlData;
+      visible.set(cfg.id,cfg);
       const base = { routineId: cfg.id, routineTitle: cfg.title };
       const isCoord = hasRole(me, 'COORDINATOR') || cfg.coordinatorId === actorId;
 
@@ -575,7 +577,7 @@ export function getMyWork(kit: ServiceKit, ctx: TrustedContext, raw: unknown) {
     // Deduplicated change reminders addressed to the actor.
     for (const n of await store.listNotifications(tenantKey, actorId)) {
       if (n.status !== 'OPEN') continue;
-      const rt = (await store.getVersion(tenantKey, n.routineId, (await store.getHead(tenantKey, n.routineId))?.activeConfigVersion ?? 0))?.config;
+      const rt=visible.get(n.routineId);
       if (!rt) continue;
       if (n.urgency === 'ROUTINE' && !isWithinLocalWorkingHours(nowIso, rt.zone)) continue; // respect local time
       items.push({ id: `note:${n.dedupeKey}`, routineId: n.routineId, routineTitle: rt.title, kind: 'CHANGE', title: n.title, why: 'Something changed since the last agreement.', dueAt: n.dueAt, urgency: n.urgency, destination: 'decisions' });
@@ -1014,8 +1016,9 @@ export function recordReplacementObservation(kit: ServiceKit, ctx: TrustedContex
     const observations=[...rec.observations];
     const last=observations.at(-1);
     if(input.confirmIfQualified){
+      if(rec.appliedAt) throw invalid('This source has already been confirmed.');
       if(actorId!==owner) throw new AppError('ACCESS_REQUIRED','Only the owner can confirm.',{retryable:false});
-      if(last?.periodKey!==window.key || !last.evidence || last.preparationRan ||
+      if(Date.parse(nowIso)>=Date.parse(scheduledWindow(config,addDaysLocal(window.key,7)).cutoff) || last?.periodKey!==window.key || !last.evidence || last.preparationRan ||
           observations.slice(-4).some(o=>!o.evidence) || evaluateReplacement(observations).status!=='QUALIFIED')
         throw invalid('Select the independently reviewed monitored date. Confirmation cannot add evidence.');
     } else {
@@ -1023,6 +1026,7 @@ export function recordReplacementObservation(kit: ServiceKit, ctx: TrustedContex
       let evidence:(typeof observations)[number]['evidence'];
       const positive=input.origin==='AT_COMMITMENT';
       if(positive){
+        if(!input.beforePreparation) throw invalid('A late change cannot be a commitment-time observation.');
         const snapshot=(await store.listSnapshots(tenantKey,config.id)).find(s=>s.completeness==='COMPLETE' &&
           Date.parse(s.createdAt)>=Date.parse(window.cutoff) && s.periodSpecs.some(p=>p.key===window.key && p.populationConfirmed && p.completeness==='COMPLETE'));
         const rule=config.sourceRules.find(r=>r.id===rec.sourceRuleId);
@@ -1040,8 +1044,8 @@ export function recordReplacementObservation(kit: ServiceKit, ctx: TrustedContex
         if(!input.preparationRan){
           const cycle=(await store.listCycleRecords(tenantKey,config.id)).find(c=>c.cycleKey===window.key && c.disposition==='COMPLETED');
           const t=cycle?.controlData;
-          if(evaluateReplacement(observations).status!=='READY_FOR_MONITORED_CYCLE' || !cycle || !t ||
-            t.routineVersion!==config.version || !t.manualFallbackInstruction || !t.recoveryOwnerId || t.modeByScope[input.scope]!=='CHECK' ||
+          if((!rec.appliedAt && evaluateReplacement(observations).status!=='READY_FOR_MONITORED_CYCLE') || !cycle || !t ||
+            t.routineVersion!==config.version || !t.manualFallbackInstruction || !t.recoveryOwnerId || t.modeByScope[input.scope] !== (rec.appliedAt?'SKIP':'CHECK') ||
             t.restoredScopes.includes(input.scope) || !t.signatures.length || !t.signatures.every(s=>s.signedBy===s.requiredActorId && !s.withdrawnAt && s.planHash===cycle.planHash))
             throw invalid('Complete an approved check-only cycle with fallback after three reviewed weeks.');
           evidence.cycleRevision=cycle.revision;
@@ -1062,19 +1066,7 @@ export function recordReplacementObservation(kit: ServiceKit, ctx: TrustedContex
       published = await kit.publish({ store, tenantKey, head, draft: { ...config, version: config.version + 1, sourceRules: rules }, actorId, nowIso, reason: `Confirmed ${config.sourceRules[ruleIdx]!.field} is now recorded independently of preparation`, correlationId: cid, operation: 'APPLY_REPLACEMENT', expectedRevision: input.expectedRevision, changedScope: input.scope, summary: 'Replacement source qualified; owner confirmed.' });
       nextRecord = { ...nextRecord, appliedAt: nowIso };
     } else if (evaluation.status === 'REOPENED' && wasApplied) {
-      // Safety changes take effect immediately: the dependency is open again and affected work returns to the original.
-      const t = head.controlData;
-      const rules = config.sourceRules.map((r, i) => (i === ruleIdx ? { ...r, origin: rec.previousOrigin, confirmed: false, confirmedBy: undefined, confirmedAt: undefined } : r));
-      let nextState: TrialState = head.state;
-      let nextControl: TrialControlData | null = t;
-      if (t && (head.state === 'ACTIVE' || head.state === 'EVALUATING')) {
-        nextState = 'RECOVERING';
-        nextControl = { ...t, instructionsValid: false, instructionsRevokedScopes: [...new Set([...t.instructionsRevokedScopes, input.scope])], restoredScopes: [...new Set([...t.restoredScopes, input.scope])], recoveryReason: 'The replacement source stopped arriving or changed origin.', recoveryLog: [...t.recoveryLog, { scope: input.scope, fact: 'INSTRUCTION_REVOKED' as const, at: nowIso, by: actorId, reason: 'Replacement source reopened' }], instructionAcks: t.instructionAcks.map((a) => (!a.scope || a.scope === input.scope ? { ...a, revokedAt: a.revokedAt ?? nowIso } : a)) };
-      } else if (t && ['AWAITING_APPROVAL', 'STAGING', 'PARALLEL'].includes(head.state)) {
-        nextState = 'NEEDS_REVIEW';
-        nextControl = { ...t, instructionsValid: false, blockReasons: [...t.blockReasons, 'A replacement source no longer qualifies; approvals are invalid.'] };
-      }
-      published = await kit.publish({ store, tenantKey, head, draft: { ...config, version: config.version + 1, sourceRules: rules }, actorId, nowIso, reason: 'Replacement source reopened the dependency', correlationId: cid, operation: 'REOPEN_REPLACEMENT', expectedRevision: input.expectedRevision, nextState, nextControl, changedScope: input.scope, summary: 'Dependency reopened; affected group returns to original work.' });
+      published=await reopenSource(kit,tenantKey,head,config,rec,actorId,nowIso,cid);
       nextRecord = { ...nextRecord, appliedAt: undefined };
     }
     await store.saveSharedTask(tenantKey, { ...row, replacement: nextRecord, status: nextRecord.appliedAt ? 'CONFIRMED' : 'SUGGESTED', confirmedBy: nextRecord.appliedAt ? actorId : null, updatedAt: nowIso });
@@ -1093,4 +1085,55 @@ export function listReplacements(kit: ServiceKit, ctx: TrustedContext, raw: unkn
     const items = rows.map((r) => ({ taskKey: r.taskKey, scope: r.replacement!.scopeId, label: r.label, startedAt: r.replacement!.startedAt, applied: Boolean(r.replacement!.appliedAt), observations: r.replacement!.observations, evaluation: evaluateReplacement(r.replacement!.observations) }));
     return { data: { replacements: items }, meta: meta(0, input.mode, nowIso, cid) };
   });
+}
+
+async function reopenSource(kit:ServiceKit,tenantKey:string,head:RoutineHeadRow,config:RoutineConfig,rec:ReplacementRecord,actorId:string,nowIso:string,cid:string){
+  const store=kit.deps.store;
+  const scope=rec.scopeId;
+  const ruleIdx=config.sourceRules.findIndex(r=>r.id===rec.sourceRuleId);
+  if(ruleIdx<0) throw new AppError('NOT_FOUND','Missing source rule.',{retryable:false});
+  // Safety changes take effect immediately: the dependency is open again and affected work returns to the original.
+  const t = head.controlData;
+  const rules = config.sourceRules.map((r, i) => (i === ruleIdx ? { ...r, origin: rec.previousOrigin, confirmed: false, confirmedBy: undefined, confirmedAt: undefined } : r));
+  let nextState: TrialState = head.state;
+  let nextControl: TrialControlData | null = t;
+  if (t && (head.state === 'ACTIVE' || head.state === 'EVALUATING' || head.state === 'RECOVERING')) {
+    nextState = 'RECOVERING';
+    nextControl = { ...t, instructionsValid: t.instructionsValid, instructionsRevokedScopes: [...new Set([...t.instructionsRevokedScopes, scope])], restoredScopes: [...new Set([...t.restoredScopes, scope])], recoveryReason: 'The replacement source stopped arriving or changed origin.', recoveryLog: [...t.recoveryLog, { scope: scope, fact: 'INSTRUCTION_REVOKED' as const, at: nowIso, by: actorId, reason: 'Replacement source reopened' }], instructionAcks: t.instructionAcks.map((a) => (!a.scope || a.scope === scope ? { ...a, revokedAt: a.revokedAt ?? nowIso } : a)) };
+  } else if (t && ['AWAITING_APPROVAL', 'STAGING', 'PARALLEL'].includes(head.state)) {
+    nextState = 'NEEDS_REVIEW';
+    nextControl = { ...t, instructionsValid: false, blockReasons: [...t.blockReasons, 'A replacement source no longer qualifies; approvals are invalid.'] };
+  }
+  return kit.publish({ store, tenantKey, head, draft: { ...config, version: config.version + 1, sourceRules: rules }, actorId, nowIso, reason: 'Replacement source reopened the dependency', correlationId: cid, operation: 'REOPEN_REPLACEMENT', expectedRevision: head.revision, nextState, nextControl, changedScope: scope, summary: 'Dependency reopened; affected group returns to original work.' });
+}
+
+// A missed observation must revoke authority even if no participant opens the app.
+export async function sweepReplacements(kit:ServiceKit,tenantKey:string){
+  const {store,clock}=kit.deps;
+  const nowIso=clock.now();
+  for(const row of await store.listSharedTasks(tenantKey)){
+    const rec=row.replacement;
+    if(row.kind!=='REPLACEMENT' || !rec?.appliedAt) continue;
+    const head=await store.getHead(tenantKey,row.routineId);
+    if(!head || head.environment!=='LIVE' || await store.getArchive(tenantKey,row.routineId)) continue;
+    const config=(await store.getVersion(tenantKey,row.routineId,head.activeConfigVersion))?.config;
+    if(!config) continue;
+    const last=rec.observations.at(-1);
+    const due=last?.evidence ? scheduledWindow(config,addDaysLocal(last.periodKey,7)) : upcoming(config,nowIso);
+    // Allow reconciliation until delivery only when a fresh early Jira edit exists.
+    if(last?.evidence && Date.parse(nowIso)<Date.parse(due.cutoff)) continue;
+    if(last?.evidence && Date.parse(nowIso)<Date.parse(due.deliveryDeadline)){
+      const snapshot=(await store.listSnapshots(tenantKey,config.id))[0];
+      const field=config.sourceRules.find(r=>r.id===rec.sourceRuleId)?.field;
+      if(snapshot?.completeness==='COMPLETE' && snapshot.events.some(e=>e.field===field && e.authorId &&
+        config.subjects.some(s=>s.id===e.subjectId && s.scope===rec.scopeId) && e.source==='jira' &&
+        Date.parse(e.observableAt)>Date.parse(due.previousCutoff) && Date.parse(e.observableAt)<Date.parse(due.cutoff)-86400000)) continue;
+    }
+    const rule=config.sourceRules.find(r=>r.id===rec.sourceRuleId);
+    if(rule?.origin==='INDEPENDENT') await reopenSource(kit,tenantKey,head,config,rec,'system:scheduler',nowIso,makeOpaqueId('reopen'));
+    const owner=scopeOwner(config,rec.scopeId) ?? config.coordinatorId;
+    await store.claimNotification(tenantKey,{dedupeKey:digestCanonical([row.taskKey,due.key,owner]),routineId:config.id,recipientId:owner,kind:'SOURCE_MISSING',urgency:'URGENT',status:'OPEN',title:'Resume original work. The replacement source lacks reviewed evidence for '+due.key+'.',dueAt:due.cutoff,createdAt:nowIso,updatedAt:nowIso});
+    const missing={periodKey:due.key,origin:'MISSING' as const,preparationRan:false,beforePreparation:false,recordedAt:nowIso};
+    await store.saveSharedTask(tenantKey,{...row,status:'SUGGESTED',confirmedBy:null,updatedAt:nowIso,replacement:{...rec,appliedAt:undefined,status:'REOPENED',observations:[...rec.observations,missing]}});
+  }
 }

@@ -61,10 +61,17 @@ export async function eligibleRun(store:TrialStore, tenant:string, config:Routin
       Date.parse(target.cutoff)-Date.parse(scheduledWindow(config,p.localDate).cutoff)<=35*86400000);
 }
 
-/** Concern-only amendments may preserve the original agreement for unaffected groups. */
+/** Scoped revocations may preserve the original agreement for unaffected groups. */
 export async function authorityCurrent(store:TrialStore,tenant:string,config:RoutineConfig,trial:TrialControlData,now:string,engineVersion:string) {
   const signed=(await store.getVersion(tenant,config.id,trial.routineVersion))?.config;
-  if(!signed || digestCanonical({...config,version:signed.version,concerns:signed.concerns})!==digestCanonical(signed)) return false;
+  if(!signed) return false;
+  const sourceRules=config.sourceRules.map(rule=>{
+    const original=signed.sourceRules.find(s=>s.id===rule.id && s.scope===rule.scope);
+    const revoked=trial.recoveryLog.some(r=>r.scope===rule.scope && r.fact==='INSTRUCTION_REVOKED' && r.reason==='Replacement source reopened');
+    if(!original || !revoked || !trial.instructionsRevokedScopes.includes(rule.scope)) return rule;
+    return {...rule,origin:original.origin,confirmed:original.confirmed,confirmedAt:original.confirmedAt,confirmedBy:original.confirmedBy};
+  });
+  if(digestCanonical({...config,sourceRules,version:signed.version,concerns:signed.concerns})!==digestCanonical(signed)) return false;
   if(config.concerns.some(c=>c.status==='OPEN' && (!c.scope || !trial.instructionsRevokedScopes.includes(c.scope)))) return false;
   return eligibleRun(store,tenant,signed,trial.parallelRunId,trial.periodWindow,trial.planKey,now,engineVersion);
 }
