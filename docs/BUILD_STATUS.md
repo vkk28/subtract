@@ -8,7 +8,7 @@
 |---|---|---|---|
 | Local release | Contributor, Node 24.24.0, lockfile, dedicated Chromium | Tests, build, assets, schema and authenticated lint pass | Pass · 152 tests in 24 Vitest files, 38 Playwright tests, Forge CLI 16.2.0 reported no issues |
 | Expanded verification | Same code plus shared-site browser journey | Three producers answer separately and calendar matches the design | Pass · 152 Vitest and 39 Playwright, including synthetic capture and pricing |
-| GitHub | Node 24 clean CI install | Verify before merge and rerun on main | [PR checks passed](https://github.com/vkk28/subtract/actions/runs/50673589883) · [main run](https://github.com/vkk28/subtract/actions/runs/50673940749) |
+| GitHub | Node 24 clean CI install | Verify before merge and rerun on main | [PR checks passed](https://github.com/vkk28/subtract/actions/runs/50673589883) · [main passed](https://github.com/vkk28/subtract/actions/runs/50673940749) |
 | Forge production | App contributor, registered SUBTRACT, full build | Package and deploy | Pass · CLI reported 2.0.0, deploy history returned production major 2, Success at 20:09:58 UTC |
 | Existing development | Read-only app installation listing | Identify upgrade status | Development major 3 reported up to date. Earlier record identifies 3.0.0. No development redeployment or site changes |
 | Distribution | Fresh session at app-specific console link | Verify products, licensing, Marketplace status and sharing | Pending · redirected to Atlassian login. CLI deployment access did not establish a console session |
