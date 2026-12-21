@@ -15,9 +15,9 @@ A check marks the named local observation only. The Forge deployment, installati
 | 7 · Decisions | ✓ [DecisionScreen](static/review/src/components/DecisionScreen.tsx), [Harbor](tests/e2e/review.spec.ts) | Unfamiliar production data |
 | 8 · Presentation | ✓ Same browser suite, narrow widths, motion, themes and axe | Additional hosted screen sizes |
 | 9 · Validation | ✓ [validation](src/application/validation.ts), [release cases](tests/regression/release.test.ts) | Prospective independent study |
-| 10 · Execution | ✓ [service](src/application/service.ts), [lifecycle](tests/integration/trial-lifecycle.test.ts), [persistence](tests/integration/persistence.test.ts) | Real expiry, duplicate delivery and uncertain writes |
+| 10 · Execution | ✓ [service](src/application/service.ts), [lifecycle](tests/integration/trial-lifecycle.test.ts), [persistence](tests/integration/persistence.test.ts) | Active reduction recovery, duplicate delivery and uncertain writes after [parallel expiry](docs/BUILD_STATUS.md) |
 | 11 · Outcomes | ✓ [Closed cycle](src/application/outcomes.ts), [versioned worklog tests](tests/regression/worklog.test.ts), [withholding](tests/unit/engine-impact.test.ts) | Independent live scoring and paired pilot |
-| 12 · Wording | ✓ [extensions](src/application/extensions.ts), [connected flows](tests/regression/connected-flows.test.ts) | Page changes and positive Graph matches after [live preview](docs/BUILD_STATUS.md) |
+| 12 · Wording | ✓ [extensions](src/application/extensions.ts), [connected flows](tests/regression/connected-flows.test.ts) | Page changes and pagination after [one Graph match](docs/BUILD_STATUS.md) |
 | 13 · Last dependency | ✓ [replacement](tests/regression/replace-at-source.test.ts) rejects invented evidence | Real source timing and separate monitored cycle |
 | 14 · Reuse | ✓ [shared work](tests/regression/release.test.ts), [reminders](tests/regression/connected-flows.test.ts) | Cross-routine recovery under concurrency |
 | 15 · Release | ✓ [Production sharing and independent installation](docs/BUILD_STATUS.md) · [operations](docs/INSTALL.md) | Major scope upgrade |

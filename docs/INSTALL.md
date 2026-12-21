@@ -104,7 +104,18 @@ If provisioning stops, keep manual work in place, retry readiness and inspect th
    - For a later occurrence verify the plan and signatures, preview and stage the Jira tasks, check their assignees and only then activate. On loss of evidence, restore original work and confirm each owner resumed. If the app is unavailable use the independent manual fallback.
 4. **Confluence:** select a phrase on a page → toolbar overflow (`…`) → **Price this request**. The dialog opens your most recently updated live routine (a picker appears when you have several). **Use this passage** binds the phrase to the current page version. **Find related work** uses Teamwork Graph to suggest linked pages, and only a page's owner can confirm or dismiss the dependency.
 5. **Jira issue panel** — open a captured work item, choose **View app actions → SUBTRACT Review**, and check the matched group. Until an approved cycle takes effect the panel should say to do the original work.
-6. **Rovo:** in Rovo chat, `@SUBTRACT Reviewer` can run the read-only `price_request` and `explain_gap` actions on reviews you participate in.
+6. **Rovo:** on sites with Rovo Chat and agent access, `@SUBTRACT Reviewer` can run the read-only `price_request` and `explain_gap` actions on reviews you participate in.
+
+### Optional MCP check
+
+A site administrator can open **Connected apps → SUBTRACT → Expose tools to MCP-compatible apps**. Record the current setting. Enable it only if the site intends to allow MCP access. Keep it disabled for a Jira-only walkthrough.
+
+Connect an OAuth-capable client to the [Forge MCP endpoint](https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/) at `https://mcp.atlassian.com/forge/<app-uuid>`. Use the UUID from the installed app's manifest. Check the account, site and **Read and Search** consent before accepting. Custom clients must include the [Atlassian OAuth base scopes](https://support.atlassian.com/rovo/kb/mcp-v2-oauth-required-base-scopes-for-custom-clients/).
+
+1. List the tools. Expect only `price_request` and `explain_gap`.
+2. For a review with multiple unbound requirements, call `price_request` with `reviewName`, `cadence` set to `BIWEEKLY` and a local `startDate` in YYYY-MM-DD format. Choose the intended requirement from the clarification. Pass its returned value as the string `requirementIds`.
+3. Verify that the tool asks for the missing anchor. Repeat with `anchorDate` set to the first intended occurrence. Check all four dates. This action adds the request while preserving existing obligations. A replacement preview can give a different total. For `AD_HOC`, provide comma-separated `dates`.
+4. Call `explain_gap` with the same review name and exact `group` label. A modeled CHECK does not authorize skipping the original work. Disconnect and restore the site's prior setting after a temporary test.
 
 ---
 
