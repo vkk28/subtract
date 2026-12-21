@@ -17,7 +17,7 @@ Repeat this row for each actor and task on each date. Preserve worklog revisions
 |---|---|---|---|---|---|
 | | | | | | |
 
-For each team mark ordinary, close, quiet, moved then reversed, late reply, unexpected consumer and held-out genuine exception as observed, absent or unknown. Record misses, false alerts, delays and withdrawal reasons. Stop reductions after a miss. Compare only matched cohorts. Reconcile changed or deleted worklogs manually. Report incremental costs against both alternatives, including zero or negative results. The current live ledger lacks a complete independently verified historical join, so keep verified savings withheld.
+For each team mark ordinary, close, quiet, moved then reversed, late reply, unexpected consumer and held-out genuine exception as observed, absent or unknown. Record misses, false alerts, delays and withdrawal reasons. Stop reductions after a miss. Compare only matched cohorts. Report zero and negative outcomes alongside positive ones.
 
 ## 1. Blind Comparison & Validation Rules
 
@@ -33,7 +33,9 @@ Before revealing SUBTRACT's recommended plan to a pilot team:
 
 ## 2. Effort & Outcome Ledger
 
-Record one entry per distinct task or imported Jira worklog (deduplicated by `(routineId, cycleKey, sourceKey)`). Keep the three categories strictly separate:
+In **Results**, choose the scheduled date and phase. Select a captured issue or verified task, preview the interval and check corrections and missing entries. Import only after reconciling the mapping. Repeat the preview for edits, removals and access changes. The app does not poll Jira for worklog changes. Refresh the old window before moving a log to another occurrence. A worklog can be allocated once per installation. Count shared work once in the worksheet too.
+
+Closing a completed live cycle freezes its own predictions. In **Validation**, have a separate evaluator select the dated outcome, seal every answer and score it before changing the capture or configuration. Results use the latest completed occurrence and its recorded actions. Historical counts remain visible by date. A scored outcome cannot authorize a future trial. Keep the following categories separate.
 - **ESTIMATED** — baseline estimates before running the trial.
 - **MODELED** — solver-calculated recurring minutes.
 - **OBSERVED** — actual recorded time (self-reported or verified Jira worklogs).

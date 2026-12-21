@@ -80,9 +80,13 @@ The [browser tests](tests/e2e) include a second scenario built from an empty sto
 
 ## Install on Jira
 
-**Forge production 2.0.0** was deployed from [2f81c58](https://github.com/vkk28/subtract/commit/2f81c5834eace70af88ee9e3f77a06ebeadcddf8). Sharing and a clean installation by an independent administrator are still unverified.
+**[Forge production 2.2.0](docs/BUILD_STATUS.md)** is shared by private invitation. A site administrator outside the app’s contributor list installed Jira alone on a new site, then connected Confluence. The same review survived the update to 2.2.0 and captured a synthetic Jira task.
 
-The full build requests Teamwork Graph scopes. An organization administrator with Jira installation rights should follow the [invitation and upgrade guide](docs/INSTALL.md), check the eight scopes, open **Apps → SUBTRACT** and try the isolated sample while storage provisions. Confluence adds passage pricing. Review [data handling](docs/PRIVACY.md) before connecting a real project.
+1. Ask the owner for the private installation link. Use an organization administrator with Jira installation rights. Check the [eight scopes](docs/INSTALL.md) and [data handling](docs/PRIVACY.md).
+2. Choose the dedicated site and install Jira. Connect Confluence on that site only if you want passage analysis.
+3. Go to **Apps → SUBTRACT**. While storage provisions, choose **Open the sample instead**. Try the 45-minute shortcut, then **Add West check**. Reset the sample before starting a live review.
+
+[Installation and upgrades](docs/INSTALL.md) · [What the administrator tested](docs/BUILD_STATUS.md) · [Local performance measurements](docs/TESTING.md)
 
 ## What permits a team to stop?
 
@@ -105,6 +109,8 @@ flowchart TD
   K --> L
   L --> M[Compare with the manual plan]
 ```
+
+Closing a completed cycle freezes that date’s cases. A separate evaluator scores them against an independent list. Results keep the original follow-ups and acknowledgments with that cycle. If a Jira worklog changes, the coordinator can preview the correction before importing it. [See the ledger tests](tests/regression/worklog.test.ts).
 
 Rovo and MCP expose read-only pricing and gap explanations. Automation checks the current occurrence and defaults to FULL when authority cannot be verified. The team retains a manual fallback. No customer is contacted automatically.
 

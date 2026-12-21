@@ -1,26 +1,40 @@
 # Release record
 
-**20 December 2026 · Forge production 2.0.0 · full manifest**
+## Forge production 2.2.0 · 21 December 2026
 
-[Application merge 2f81c58](https://github.com/vkk28/subtract/commit/2f81c5834eace70af88ee9e3f77a06ebeadcddf8) has the same Git tree as the [tested PR head](https://github.com/vkk28/subtract/commit/454a48ec0482d14ef89f6456a56144d67aaed2ef). The follow-up verification and documentation change adds one browser test. It changes no deployed modules.
+[Application merge 5e006f8](https://github.com/vkk28/subtract/commit/5e006f87f6e87fb078a548d380a2a845747c9986) has the same tree as [tested head 79d36b3](https://github.com/vkk28/subtract/commit/79d36b3279197458e855bc7774de626bee29b80e). [Pull request CI](https://github.com/vkk28/subtract/actions/runs/50705923291) · [Main CI](https://github.com/vkk28/subtract/actions/runs/50706291958)
 
-| Check | Preconditions and operator | Expected | Observed |
-|---|---|---|---|
-| Local release | Contributor, Node 24.24.0, lockfile, dedicated Chromium | Tests, build, assets, schema and authenticated lint pass | Pass · 152 tests in 24 Vitest files, 38 Playwright tests, Forge CLI 16.2.0 reported no issues |
-| Expanded verification | Same code plus shared-site browser journey | Three producers answer separately and calendar matches the design | Pass · 152 Vitest and 39 Playwright, including synthetic capture and pricing |
-| GitHub | Node 24 clean CI install | Verify before merge and rerun on main | [PR checks passed](https://github.com/vkk28/subtract/actions/runs/50673589883) · [main passed](https://github.com/vkk28/subtract/actions/runs/50673940749) |
-| Forge production | App contributor, registered SUBTRACT, full build | Package and deploy | Pass · CLI reported 2.0.0, deploy history returned production major 2, Success at 20:09:58 UTC |
-| Existing development | Read-only app installation listing | Identify upgrade status | Development major 3 reported up to date. Earlier record identifies 3.0.0. No development redeployment or site changes |
-| Distribution | Fresh session at app-specific console link | Verify products, licensing, Marketplace status and sharing | Pending · redirected to Atlassian login. CLI deployment access did not establish a console session |
-| Independent install | Non-contributor organization admin and clean isolated site | Jira-only if offered, then Confluence, upgrade, SQL and complete live journey | Pending · no production installation in listing. Existing site exclusivity unverified. Account-level provisioning can reuse a site. No safe independent tenant or separate admin was available |
-| Business outcomes | Two consenting teams, matched actuals and blinded references | Record signed outcome and full effort | Pending · no participants, no measured savings |
+| Check and operator | Expected | Observed |
+|---|---|---|
+| Contributor, clean Node 24.24.0 install | Verify dependencies, tests, assets and Forge lint | Passed 154 Vitest checks across 25 files and 39 Chromium tests. Both npm audits reported zero vulnerabilities. Forge CLI 16.2.0 reported no issues |
+| Contributor, full eight-scope build | Deploy the tested source without changing permissions | CLI reported production 2.2.0. Forge listed Jira and Confluence together on the dedicated installation, major 2 up to date |
+| Administrator, existing 2.1.0 review | Check minor update and a labeled synthetic Jira task | Review persisted. One issue page and one changelog page produced one case with zero changes at 01:17:52 UTC. The published snapshot replaced the empty one |
+| Coordinator, same issue and no worklogs | Preview the weekly interval and withhold savings | Preview returned zero minutes and zero restricted entries. No import submitted. Observed effort remained unrecorded and verified results withheld |
+
+## First installation · production 2.1.0
+
+The registered full build uses Jira as its required product and Confluence as an optional connection. The developer account and the clean-site administrator were separate Atlassian accounts. The administrator had no contributor role. Both accounts were operated for this test. No independent business evaluator participated.
+
+| Check and operator | Expected | Observed |
+|---|---|---|
+| Contributor, locked Node 24 dependencies | Clean install, CI and authenticated lint | Passed [dependency PR](https://github.com/vkk28/subtract/actions/runs/50675992838) and [main](https://github.com/vkk28/subtract/actions/runs/50703467545). Full and runtime npm audits each reported zero vulnerabilities |
+| Contributor, full manifest | Deploy [c0b7982](https://github.com/vkk28/subtract/commit/c0b7982f3a03d5adc2d508d22051ae14e22ba5f0) | Forge reported production 2.1.0 |
+| Owner, distribution console | Verify sharing eligibility and products | Enabled sharing by link. No Marketplace listing or paid license. Personal data declared. Support and privacy linked |
+| Non-contributor admin, dedicated new site | Install Jira alone with Graph scopes | Installer reported success. Forge reported production major 2 up to date |
+| Same admin, first open | Keep sample available during SQL setup | Provisioning notice appeared. Sample recovered Harbor, retained Beacon and reset. Live My work was empty |
+| Same admin, live Jira | Test account lookup, scope discovery and persistence | Selected site account and project. Saved draft, reloaded, restored Labels group, created review. Unconfirmed dependency remained visible |
+| Same site, optional connection | Add Confluence after Jira | Installer reported success. Forge listed Jira and Confluence together |
+| Coordinator, blank project | Distinguish empty from failed capture | One Jira page, zero cases, zero changes, confirmed empty at 01:03:55 UTC |
+| Two operations teams | Measure effort and independent decisions | Pending. No consenting teams, matched observations or measured savings |
+
+The earlier production 2.0.0 deployment from [2f81c58](https://github.com/vkk28/subtract/commit/2f81c5834eace70af88ee9e3f77a06ebeadcddf8) was verified on 20 December. The later installation supersedes the earlier pending distribution status.
 
 ## Operational limits
 
 - Protect the original workflow on a new installation until the [clean-site checks](TESTING.md) pass. A deployment is insufficient evidence of sharing or installation. The reduced manifest passed offline validation only. No reduced variant was registered or judged.
-- Local tests exercise individual transitions, role projections, recovery, command races and simulated adapters. The entire journey through live product permissions, multi-account approvals, SQL, Graph pagination, real scheduled expiry, Rovo, MCP and Automation remains unverified on this release.
+- Local tests exercise individual transitions, role projections, recovery, command races and simulated adapters. The live site had one test operator. Distinct approvers, a restricted viewer, a monitored expiry window, interrupted migrations, a major scope upgrade, Graph pagination, Confluence passage analysis, Rovo, MCP and Automation still need live checks. Keep the original routine until those checks pass.
 - Independent scoring rejects duplicate seals. A complete correction and adjudication history is still needed. The replacement gate uses a conservative one-day lead time and captured changes. Event timing alone cannot establish that an edit happened at the business commitment. Test a genuine monitored period before depending on it.
-- Shared-task economics and confirmations have local tests. Do not rely on atomic withdrawal across multiple routines. Worklog imports require manual reconciliation for edits and deletions. Historical independently verified savings remain withheld.
-- Last observed older sandbox checks on 18 December through development 2.21.0 included restricted access, seeded tasks and a manual Automation rule. See the [testing history](TESTING.md). Those checks do not transfer to 2.0.0 production.
+- Shared-task economics and confirmations have local tests. A single review cannot authorize removal of a linked current step. Do not rely on atomic withdrawal across multiple routines. Reconciliation requires a fresh preview and import. No background deletion feed is assumed. Live independent outcome scoring and measured savings remain unproven.
+- Last observed older sandbox checks on 18 December through development 2.21.0 included restricted access, seeded tasks and a manual Automation rule. See the [testing history](TESTING.md). Those checks do not transfer to current production.
 
 Use the [install and recovery guide](INSTALL.md), [privacy review](PRIVACY.md), [worksheet](PILOT.md) and [traceability map](../PROGRESS.md). Preserve the reviewed source and follow the [Codegeist rules](https://codegeist2026.devpost.com/rules) for any submission changes.
