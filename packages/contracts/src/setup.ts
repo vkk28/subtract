@@ -85,7 +85,7 @@ export const RoutineSetupSchema = z.object({
   sourceProjectKeys: z.array(z.string().min(1).max(64)).default([]),
   targetProjectKey: z.string().optional(),
   targetIssueTypeId: z.string().optional(),
-  fieldMap: FieldMapSchema.default({}),
+  fieldMap: FieldMapSchema.prefault({}),
   statusLabel: z.string().min(1).max(120).default('Blocked items'),
   dateLabel: z.string().min(1).max(120).default('Date changes'),
   zone: IanaZoneSchema.default('UTC'),
@@ -101,7 +101,7 @@ export const RoutineSetupSchema = z.object({
       history: z.object({ minutes: NonNegIntSchema, ownerId: OpaqueIdSchema, available: z.boolean().default(true) }).nullable().default(null),
       snapshot: z.object({ minutes: NonNegIntSchema, ownerId: OpaqueIdSchema, available: z.boolean().default(true) }).nullable().default(null),
     })
-    .default({}),
+    .prefault({}),
   /** Month-end (or explicit close) control: full packs for these groups ('*' = all) go to the named recipient. */
   close: z
     .object({

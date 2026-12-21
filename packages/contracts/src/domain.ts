@@ -173,7 +173,7 @@ export const ChoiceOptionSchema = z.object({
   /** If true, selecting this option is considered an original retained output (forces full inputs when declared). */
   isOriginalOutput: z.boolean().default(false),
   /** Option-level required choices in other groups, e.g. { "west": "full" } or { "*": "full" } for scoped producer groups. */
-  requiresGroupModes: z.record(z.string(), z.enum(['skip', 'check', 'full', 'delivery', 'custom'])).default({}),
+  requiresGroupModes: z.record(z.string(), z.enum(['skip', 'check', 'full', 'delivery', 'custom'])).prefault({}),
   /** Whether this option is currently active in the baseline routine. */
   isBaseline: z.boolean().default(false),
   /** Optional delivery method identifier for structured display. */
@@ -333,7 +333,7 @@ export const SubjectSchema = z.object({
   label: z.string().min(1).max(200),
   scope: OpaqueIdSchema,
   permittedReference: z.string().min(1).max(120),
-  metadata: z.record(z.string(), z.string()).default({}),
+  metadata: z.record(z.string(), z.string()).prefault({}),
 });
 export type Subject = z.infer<typeof SubjectSchema>;
 
@@ -429,7 +429,7 @@ export type PeriodWindow = z.infer<typeof PeriodWindowSchema>;
 export const PeriodSpecSchema = PeriodWindowSchema.extend({
   frozenPopulation: z.array(OpaqueIdSchema),
   populationConfirmed: z.boolean().default(true),
-  sourceCursors: z.record(z.string(), z.string()).default({}),
+  sourceCursors: z.record(z.string(), z.string()).prefault({}),
   completeness: z.enum(['COMPLETE', 'INCOMPLETE', 'PARTIAL_ACCESS', 'PENDING']).default('COMPLETE'),
   missingReasons: z.array(z.string()).default([]),
   missingSubjectIds: z.array(OpaqueIdSchema).default([]),
@@ -570,7 +570,7 @@ export const RoutineConfigSchema = z.object({
   targetProjectKey: z.string().optional(),
   targetIssueTypeId: z.string().optional(),
   correlationLabelPrefix: z.string().default('subtract-ref'),
-  fieldMap: FieldMapSchema.default({}),
+  fieldMap: FieldMapSchema.prefault({}),
   zone: IanaZoneSchema.default('UTC'),
   dayOfWeek: z.number().int().min(1).max(7).default(5), // 5 = Friday (ISO)
   cutoff: LocalTimeSchema.default('13:00'),
@@ -587,7 +587,7 @@ export const RoutineConfigSchema = z.object({
   requirements: z.array(RequirementSchema).default([]),
   obligations: z.array(ObligationSpecSchema).default([]),
   subjects: z.array(SubjectSchema).default([]),
-  recoveryPolicy: RecoveryPolicySchema.default({}),
+  recoveryPolicy: RecoveryPolicySchema.prefault({}),
   discoveryLinks: z.array(DiscoveryLinkSchema).default([]),
   confluenceBindings: z.array(ConfluenceBindingSchema).default([]),
   retentionDays: z.number().int().min(1).max(3650).default(90),
@@ -723,7 +723,7 @@ export const TrialControlDataSchema = z.object({
   parallelRunId: OpaqueIdSchema.optional(),
   parallelPassed: z.boolean().default(false),
   evaluationRunId: OpaqueIdSchema.optional(),
-  confirmedCaseIds: z.record(z.string(), z.array(OpaqueIdSchema)).default({}),
+  confirmedCaseIds: z.record(z.string(), z.array(OpaqueIdSchema)).prefault({}),
   recoveryReason: z.string().max(1000).optional(),
   restoredScopes: z.array(OpaqueIdSchema).default([]),
   /** Shared steps reported as failed or unavailable during the cycle; every group depending on them loses authority. */
@@ -843,7 +843,7 @@ export const JobCheckpointSchema = z.object({
           events: NonNegIntSchema.default(0),
           worklogs: NonNegIntSchema.default(0),
         })
-        .default({}),
+        .prefault({}),
       completeness: z.enum(['COMPLETE', 'INCOMPLETE', 'PARTIAL_ACCESS', 'PENDING', 'EMPTY']).optional(),
       reasons: z.array(z.string()).default([]),
     })

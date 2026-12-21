@@ -204,7 +204,7 @@ export const ProposeReplacementInputSchema = z.object({
   mode: EnvironmentModeSchema.default('LIVE'),
   sampleActorId: OpaqueIdSchema.optional(),
   scope: OpaqueIdSchema,
-  costs: ReplacementCostSchema.default({}),
+  costs: ReplacementCostSchema.prefault({}),
 });
 export const StartReplacementInputSchema = Envelope.extend({ scope: OpaqueIdSchema });
 export const RecordReplacementObservationInputSchema = Envelope.extend({
