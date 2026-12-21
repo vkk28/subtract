@@ -11,6 +11,18 @@
 | Administrator, existing 2.1.0 review | Check minor update and a labeled synthetic Jira task | Review persisted. One issue page and one changelog page produced one case with zero changes at 01:17:52 UTC. The published snapshot replaced the empty one |
 | Coordinator, same issue and no worklogs | Preview the weekly interval and withhold savings | Preview returned zero minutes and zero restricted entries. No import submitted. Observed effort remained unrecorded and verified results withheld |
 
+## Connected surfaces · 21 December 2026, 08:47 UTC
+
+The same non-contributor site administrator used production 2.2.0 after [documentation merge 8b157f2](https://github.com/vkk28/subtract/actions/runs/50762550237). The deployed application tree is unchanged.
+
+| Scope | Expected | Observed |
+|---|---|---|
+| Jira, synthetic captured task | Identify the review and fail safely before approval | **View app actions → SUBTRACT Review** showed the right group and review, an unconfirmed date source and “do the original work” |
+| Confluence, site-generated weekly report template | Read a selected phrase with page version and context | **Price this request** showed “week” in context on version 1 with the correct Jira review |
+| Teamwork Graph, same page | Show suggestions without assuming completeness | **Find related work** returned zero suggestions. Positive matches, revocation and pagination remain untested on Forge |
+| Coordinator, synthetic schedule preview | Price a change to one requirement and preserve the other | Month-end date changes reduced the modeled total from 100 to 55 minutes. One obligation remained unchanged. No passage was bound and no page was edited |
+| GitHub, published README | Present all walkthrough images and process diagram | The logo and three screenshots loaded. The Mermaid frame rendered the independent comparison decision |
+
 ## First installation · production 2.1.0
 
 The registered full build uses Jira as its required product and Confluence as an optional connection. The developer account and the clean-site administrator were separate Atlassian accounts. The administrator had no contributor role. Both accounts were operated for this test. No independent business evaluator participated.
@@ -32,7 +44,7 @@ The earlier production 2.0.0 deployment from [2f81c58](https://github.com/vkk28/
 ## Operational limits
 
 - Protect the original workflow on a new installation until the [clean-site checks](TESTING.md) pass. A deployment is insufficient evidence of sharing or installation. The reduced manifest passed offline validation only. No reduced variant was registered or judged.
-- Local tests exercise individual transitions, role projections, recovery, command races and simulated adapters. The live site had one test operator. Distinct approvers, a restricted viewer, a monitored expiry window, interrupted migrations, a major scope upgrade, Graph pagination, Confluence passage analysis, Rovo, MCP and Automation still need live checks. Keep the original routine until those checks pass.
+- Local tests exercise individual transitions, role projections, recovery, command races and simulated adapters. The live site had one test operator. Distinct approvers, a restricted viewer, a monitored expiry window, interrupted migrations, a major scope upgrade, Graph pagination, passage approval and change detection, Rovo, MCP and Automation still need live checks. Keep the original routine until those checks pass.
 - Independent scoring rejects duplicate seals. A complete correction and adjudication history is still needed. The replacement gate uses a conservative one-day lead time and captured changes. Event timing alone cannot establish that an edit happened at the business commitment. Test a genuine monitored period before depending on it.
 - Shared-task economics and confirmations have local tests. A single review cannot authorize removal of a linked current step. Do not rely on atomic withdrawal across multiple routines. Reconciliation requires a fresh preview and import. No background deletion feed is assumed. Live independent outcome scoring and measured savings remain unproven.
 - Last observed older sandbox checks on 18 December through development 2.21.0 included restricted access, seeded tasks and a manual Automation rule. See the [testing history](TESTING.md). Those checks do not transfer to current production.
