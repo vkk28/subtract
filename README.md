@@ -88,6 +88,8 @@ The [browser tests](tests/e2e) include a second scenario built from an empty sto
 
 [Installation and upgrades](docs/INSTALL.md) · [What the administrator tested](docs/BUILD_STATUS.md) · [Local performance measurements](docs/TESTING.md)
 
+After capture, open a Jira task and choose **View app actions → SUBTRACT Review** to see what its owner should do today. In Confluence, select a phrase and choose **… → Price this request** to compare schedules before changing the document. [See both live checks](docs/BUILD_STATUS.md).
+
 ## What permits a team to stop?
 
 A price is a proposal. The original work stays in force while people test it in parallel. A separate evaluator supplies the expected follow-ups for frozen dates. A missed case blocks approval.

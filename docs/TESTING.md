@@ -25,6 +25,7 @@ The wrapper selects an unused loopback port and refuses an existing server. With
 | Contributor, full manifest | Authenticated Forge lint returns no issues | CLI accepted eight scopes. Reduced five-scope schema validated offline | Pass for lint only |
 | Non-contributor administrator, fresh isolated site, production 2.1.0 | Install Jira alone, wait for storage, open sample, create a live review | Installation succeeded. Sample recovered Harbor while provisioning. Restored saved group and Labels mapping after reload, created a review, captured one empty Jira page | Pass |
 | Same administrator and site | Add Confluence without replacing Jira | Installer confirmed success. Forge listed both products on major 2 | Pass for installation only |
+| Site administrator, production 2.2.0 | Open the captured Jira task and compare a Confluence selection | Correct group and original work. Matched page version and one requirement changed in preview. [Receipt](BUILD_STATUS.md) | Pass for these surfaces |
 | Separate business teams | Comparable time and independently verified actions | No participants or measurements | Pending |
 
 The browser host double replaces only the Forge bridge in the test context. The full multi-owner lifecycle is covered in parts by service tests. A continuous browser journey from setup through restoration remains open. Local volume checks measure serialized responses, excluding hosted latency, SQL limits, throttling and large individual field values.

@@ -96,14 +96,15 @@ If provisioning stops, keep manual work in place, retry readiness and inspect th
 ## 5. First-Run SQL Provisioning & Configuration
 
 1. On install or upgrade, `subtract-lifecycle-trigger` queues a serialized migration job on `subtract-migrations` (and the 5-minute `subtract-recovery-sweep` scheduled trigger checks readiness for missed runs and minor upgrades).
-2. While Forge SQL provisions and runs 17 migrations (`001_create_routine_head` through `017_create_setup_draft`), the **My Jira** tab shows **Preparing workspace** with a **Retry provisioning check** button and direct access to the bundled offline sample.
+2. While Forge SQL provisions and runs 17 migrations (`001_create_routine_head` through `017_create_setup_draft`), the app can show **SUBTRACT is still setting up storage**. Select **Try again** or **Open the sample instead**.
 3. Once ready, open **Apps → SUBTRACT** in Jira:
    - Name the output, audiences and close requirement. Map the exact project, group values and promised date. Preview field values and resolve missing or ambiguous groups. Assign distinct producers, recipients, evaluator, Finance and backup. Save a draft and check it after reload.
    - Confirm cadence, local cutoff, delivery and manual fallback. Create the routine. Capture Jira history, resolve gaps and obtain owner confirmation of where edits originate.
    - Freeze closed dates in Validation. A separate evaluator must enter the complete reference, including quiet dates, and compare results. Keep full work during parallel validation. Any miss requires correction and fresh evidence.
    - For a later occurrence verify the plan and signatures, preview and stage the Jira tasks, check their assignees and only then activate. On loss of evidence, restore original work and confirm each owner resumed. If the app is unavailable use the independent manual fallback.
-4. **Confluence:** select a phrase on a page → toolbar overflow (`…`) → **Price this request**. The dialog opens your most recently updated live routine (a picker appears when you have several). **Save wording reference** binds the phrase to the current page version. **Find linked pages (Teamwork Graph)** suggests linked pages, and only a page's owner can confirm or dismiss the dependency.
-5. **Rovo:** in Rovo chat, `@SUBTRACT Reviewer` can run the read-only `price_request` and `explain_gap` actions on reviews you participate in.
+4. **Confluence:** select a phrase on a page → toolbar overflow (`…`) → **Price this request**. The dialog opens your most recently updated live routine (a picker appears when you have several). **Use this passage** binds the phrase to the current page version. **Find related work** uses Teamwork Graph to suggest linked pages, and only a page's owner can confirm or dismiss the dependency.
+5. **Jira issue panel** — open a captured work item, choose **View app actions → SUBTRACT Review**, and check the matched group. Until an approved cycle takes effect the panel should say to do the original work.
+6. **Rovo:** in Rovo chat, `@SUBTRACT Reviewer` can run the read-only `price_request` and `explain_gap` actions on reviews you participate in.
 
 ---
 
