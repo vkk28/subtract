@@ -14,6 +14,23 @@ describe('Rovo, MCP, and Automation contract tests', () => {
     expect(clean).toContain('[code block omitted]');
   });
 
+  it('offers individual Jira requirements without a page and accepts the chosen ID on retry', async () => {
+    const h = await createLiveHarness();
+    const { config } = await seedLiveRoutine(h, 'choices', 'inst-1', 'user-coord');
+    const ask = (actor: string, extra = {}) => handleRovoPriceRequest(h.deps, makeLiveCtx('inst-1', actor), {
+      reviewId: 'choices', cadence: 'BIWEEKLY', startDate: '2026-11-06', ...extra,
+    });
+    const north = config.requirements.find(r => r.active && !r.sourceRef && r.scope === 'north')!;
+    const west = config.requirements.find(r => r.active && !r.sourceRef && r.scope === 'west')!;
+    const choices = (await ask('user-north')).clarification!.options;
+    const choice = choices.find(o => o.field === 'requirementIds' && o.value === north.id);
+    expect(choice?.label).toBe(north.label);
+    expect(choices.flatMap(o => o.value.split(','))).not.toContain(west.id);
+    const target = { requirementIds: [choice!.value] };
+    expect((await ask('user-north', target)).clarification?.copyableText).toContain('2026-11-06');
+    expect((await ask('user-north', { ...target, anchorDate: '2026-11-06' })).status).toBe('OK');
+  });
+
   it('price_request matches UI totals, rejects unauthenticated callers and sample IDs in live mode, and excludes private notes/worklogs', async () => {
     const h = await createLiveHarness();
     await seedLiveRoutine(h, 'live-r1', 'inst-1', 'user-coord');
