@@ -1,3 +1,5 @@
+import { assembleImpact, historicalCounts } from './outcomes';
+import { currentEffort } from './worklog-ledger';
 import { projectReview, stripDetail } from './review-read';
 import { visiblePopulation, authorityCurrent, currentEvidence, eligibleRun, expectedDates, sameSet, scheduledWindow, sealId, upcoming, validateAnswers } from './validation';
 import {
@@ -65,7 +67,6 @@ import {
   buildPeriodWindow,
   choose,
   compile,
-  computeImpact,
   constructCounterfactual,
   evaluateCandidate,
   explain,
@@ -242,6 +243,7 @@ export interface ReviewViewPayload {
   impact: ImpactSummary;
   effortEntries: EffortEntry[];
   runs: Array<{
+    outcomeDate?: string;
     runId: string;
     createdAt: string;
     planKey: string;
@@ -257,7 +259,7 @@ export interface ReviewViewPayload {
     evaluatedBy?: string;
   }>;
   auditEvents: AuditEvent[];
-  cycleHistory: Array<{ cycleKey: string; revision: number; disposition: string; planHash: string; recordedAt: string }>;
+  cycleHistory: Array<{ assigned:number; acknowledged:number; contacted:number; onTime:number; cycleKey: string; revision: number; disposition: string; planHash: string; recordedAt: string }>;
   canApprove: boolean;
   approvalBlockReasons: string[];
   capabilities: TrustedContext['capabilities'];
@@ -1052,64 +1054,12 @@ export class SubtractService {
       ? this.computeRecoveryForPlan(effectiveConfig, recPlan.period, recPlan.modeByScope, recPlan.deliveryOptionId, nowIso)
       : null;
 
-    const effortEntries = await store.listEffortEntries(tenantKey, config.id);
+    const effortEntries = currentEffort(await store.listEffortEntries(tenantKey, config.id));
     const runs = await store.listRuns(tenantKey, config.id);
     const auditEvents = await store.listAuditEvents(tenantKey, config.id, 100);
     const cycleHistory = await store.listCycleRecords(tenantKey, config.id);
-
-    // Impact summary separating estimates, replay, and observed outcomes.
-    const origCost = calendarPricing.strategies.find((s) => s.strategyId === 'original')?.totalMinutes ?? planResult.baselinePlan.recurringMinutes;
-    const manualCost =
-      calendarPricing.strategies.find((s) => s.strategyId === 'checks-everywhere')?.totalMinutes ?? origCost;
-
-    // Without an independently sealed reference, misses and extras are unknown (never zero).
-    const expectedCases =
-      refSet && canSeeRef
-        ? refSet.entries.flatMap((entry) =>
-            Object.entries(entry.expectedByObligation).flatMap(([ob, ids]) =>
-              ids.map((sid) => ({ subjectId: sid, action: `${entry.periodKey}:${ob}` })),
-            ),
-          )
-        : null;
-    const ackedMap = new Map<string, ActionIntent>();
-    for (const act of activeTrial?.actionIntents ?? []) {
-      if (act.subjectId && act.obligationId) {
-        ackedMap.set(`${act.subjectId}:${activeTrial?.cycleKey}:${act.obligationId}`, act);
-      }
-    }
-    const predictedCases =
-      chosenReplay?.periods.flatMap((p) =>
-        Object.entries(p.predictedByObligation).flatMap(([ob, ids]) =>
-          ids.map((sid) => {
-            const act = ackedMap.get(`${sid}:${p.periodKey}:${ob}`);
-            return {
-              subjectId: sid,
-              action: `${p.periodKey}:${ob}`,
-              assigned: Boolean(act?.assigneeId),
-              acknowledged: Boolean(act?.acknowledgedAt),
-              acknowledgedOnTime:
-                Boolean(act?.acknowledgedAt) &&
-                Date.parse(act!.acknowledgedAt!) <= Date.parse(activeTrial?.periodWindow.deliveryDeadline ?? p.localDate + 'T23:59:59Z'),
-              contacted: Boolean(act?.contactedAt),
-            };
-          }),
-        ),
-      ) ?? [];
-
-    const impact = computeImpact({
-      mode: head.environment,
-      originalCostMinutes: origCost,
-      bestManualCostMinutes: manualCost,
-      effortEntries,
-      expectedCases,
-      predictedCases: expectedCases ? predictedCases : [],
-      evidenceComplete: Boolean(chosenReplay?.allEvidenceComplete),
-      completedComparableCycles: cycleHistory.filter((c) => c.disposition === 'COMPLETED').length,
-      incompleteCycles: cycleHistory.filter((c) => c.disposition !== 'COMPLETED').length,
-      unresolvedWorkReasons: chosenReplay
-        ? chosenReplay.periods.flatMap((p) => p.dataQualityIssues)
-        : ['No feasible replay plan available.'],
-    });
+    const impact=await assembleImpact({store,tenantKey,config,head,calendarPricing,planResult,refSet,canSeeRef,activeTrial,
+      chosenReplay,cycleHistory,runs,effortEntries,periods,nowIso});
 
     const approvalBlockReasons: string[] = [...planResult.blockReasons];
     if (!config.fieldMap.confirmed && head.environment === 'LIVE') {
@@ -1182,6 +1132,7 @@ export class SubtractService {
       impact,
       effortEntries,
       runs: runs.map((r) => ({
+        outcomeDate: r.runId.startsWith('outcome-') ? r.replayResult.periods[0]?.periodKey : undefined,
         runId: r.runId,
         createdAt: r.createdAt,
         planKey: r.planKey,
@@ -1198,6 +1149,7 @@ export class SubtractService {
       })),
       auditEvents,
       cycleHistory: cycleHistory.map((c) => ({
+        ...historicalCounts(c.controlData),
         cycleKey: c.cycleKey,
         revision: c.revision,
         disposition: c.disposition,
@@ -2528,27 +2480,20 @@ export class SubtractService {
       periodKey: params.job.periodKey ?? nowIso.slice(0, 10),
       nowIso,
     });
+    // Only a complete, unchanged population can carry an already active study through cutoff.
+    const trial=head.controlData;
+    if (trial?.instructionsValid && trial.parallelRunId && !trial.closedAt &&
+        ['ACTIVE','EVALUATING','REVIEWING_OUTCOME'].includes(head.state) &&
+        trial.cycleKey===params.job.periodKey && config.coordinatorId===actorId &&
+        params.job.routineVersion===config.version && trial.routineVersion===config.version &&
+        !c.explicitIssueIds.length && sameSet(c.projectKeys,config.sourceProjectKeys) &&
+        Date.parse(c.boundaryAt)>=Date.parse(trial.periodWindow.cutoff) && finalized.completeness==='COMPLETE' &&
+        digestCanonical(config.subjects)===digestCanonical(finalized.subjects) &&
+        await authorityCurrent(store,tenantKey,config,trial,nowIso,ENGINE_VERSION)) {
+      finalized.snapshot.activeStudy={runId:trial.parallelRunId,cycleKey:trial.cycleKey,planHash:trial.planHash,configHash:digestCanonical(config)};
+    }
     // Persist the attempt (any completeness) so its status is visible; planning reads the latest COMPLETE one.
     await store.saveSnapshot(tenantKey, finalized.snapshot);
-    if (finalized.worklogs.length > 0) {
-      for (const wl of finalized.worklogs) {
-        await store.saveEffortEntry(tenantKey, {
-          id: makeOpaqueId('eff'),
-          routineId: config.id,
-          cycleKey: params.job.periodKey ?? nowIso.slice(0, 10),
-          sourceKey: `jira-worklog:${wl.worklogId}`,
-          actorId: wl.authorId,
-          role: 'PRODUCER',
-          phase: 'BASELINE_ESTIMATE',
-          category: 'OBSERVED',
-          minutes: Math.round(wl.timeSpentSeconds / 60),
-          // Only the authenticated Jira adapter assigns VERIFIED_WORKLOG.
-          evidenceQuality: wl.restricted ? 'UNCONFIRMED' : 'VERIFIED_WORKLOG',
-          note: wl.restricted ? 'Restricted worklog; confirm with the producer' : 'Imported from Jira worklog',
-          recordedAt: wl.startedAt,
-        });
-      }
-    }
     const job: JobCheckpoint = {
       ...params.job,
       status: finalized.completeness === 'COMPLETE' ? 'COMPLETED' : finalized.completeness === 'PARTIAL_ACCESS' ? 'PARTIAL' : 'FAILED',
@@ -2565,7 +2510,7 @@ export class SubtractService {
     await store.saveJobCheckpoint(tenantKey, job);
     let revision = head.revision;
     const participant = requireParticipant(config, actorId);
-    if (finalized.completeness === 'COMPLETE' && hasRole(participant, 'COORDINATOR')) {
+    if (!finalized.snapshot.activeStudy && finalized.completeness === 'COMPLETE' && hasRole(participant, 'COORDINATOR')) {
       const published = await this.publishVersion({
         store,
         tenantKey,
@@ -2665,7 +2610,7 @@ export class SubtractService {
           changelogFieldIds: [fm.statusFieldId, fm.trackedDateFieldId, fm.scopeFieldId],
           historyWeeks,
           boundaryAt: nowIso,
-          includeWorklogs: input.includeWorklogs,
+          includeWorklogs: false,
           phase: 'ISSUES',
           issuePage: 0,
           issueCursor: null,
@@ -2911,7 +2856,7 @@ export class SubtractService {
       for (const k of runKeys) if (!refKeys.includes(k)) periodProblems.push(`No reference answer for ${k}.`);
       for (const k of refKeys) if (!runKeys.includes(k)) periodProblems.push(`The reference includes ${k}, which was not predicted.`);
       const plan = config.validationPlan;
-      if (plan) {
+      if (plan && !run.runId.startsWith('outcome-')) {
         for (const k of plan.expectedPeriodKeys) if (!runKeys.includes(k)) periodProblems.push(`The agreed test expected ${k}.`);
       }
       const updatedRun: RunRecord = { ...run, comparison, referenceSetId: ref.id, evaluatedBy: actorId, independent: independent && periodProblems.length === 0, periodProblems };
@@ -3926,11 +3871,11 @@ export class SubtractService {
     const match=policy?.replay.periods.find(p=>p.periodKey===trial.cycleKey);
     if(!match?.evidenceComplete || !match.coverageSatisfied || match.planKey!==trial.planKey)
       throw new AppError('APPROVAL_BLOCKED','Resolve incomplete evidence for this occurrence first.',{retryable:false});
-    return match.predictedByObligation;
+    return {match, snapshot, replay:policy!.replay};
   }
 
   private async checkSelection(store:TrialStore,tenant:string,config:RoutineConfig,trial:TrialControlData|null,now:string,cycle:string,obligation:string,ids:string[]) {
-    const cases=await this.cycleCases(store,tenant,config,trial,now);
+    const {match:{predictedByObligation:cases}}=await this.cycleCases(store,tenant,config,trial,now);
     if(cycle!==trial?.cycleKey || !ids.length || ids.some(id=>!cases[obligation]?.includes(id)))
       throw new AppError('PREVIEW_STALE','Select only verified cases for this occurrence and action.',{retryable:false});
   }
@@ -4481,12 +4426,32 @@ export class SubtractService {
         throw new AppError('INVALID_TRANSITION','Only an executed, evaluated cycle with reconciled actions can be completed.',{retryable:false});
 
       if(input.mode==='LIVE' && input.disposition==='COMPLETED'){
-        const cases=await this.cycleCases(store,tenantKey,config,trial,nowIso);
+        const {match,snapshot,replay}=await this.cycleCases(store,tenantKey,config,trial,nowIso);
+        const cases=match.predictedByObligation;
+        const signed=trial.parallelRunId && await store.getRun(tenantKey,trial.parallelRunId);
+        if(!signed || signed.routineId!==config.id || signed.policyHash!==digestCanonical(config) ||
+          !await authorityCurrent(store,tenantKey,config,trial,nowIso,ENGINE_VERSION))
+          throw new AppError('APPROVAL_BLOCKED','The signed plan is no longer current.',{retryable:false});
         const actions=await store.listActions(tenantKey,config.id,trial.cycleKey);
         for(const [obligation,ids] of Object.entries(cases)){
           if(ids.some(id=>!actions.some(a=>a.kind==='CREATE_FOLLOW_UP' && a.obligationId===obligation && a.subjectId===id && a.status==='VERIFIED' && a.acknowledgedAt)))
             throw new AppError('APPROVAL_BLOCKED','Assign and acknowledge every required follow-up before completing this cycle.',{retryable:false});
         }
+        // Freeze this occurrence separately. A closing study can never authorize a later trial.
+        const runId=makeOpaqueId('outcome');
+        const predictionDigest=digestCanonical([match]);
+        const outcome:RunRecord={
+          runId, installationId:tenantKey, routineId:config.id, routineVersion:config.version,
+          snapshotDigest:snapshot.digest, engineVersion:ENGINE_VERSION, policyHash:digestCanonical(config),
+          planKey:trial.planKey,planHash:trial.planHash,planResult:signed.planResult,proofStatus:signed.proofStatus,
+          frozen:true,hypothetical:false,createdBy:actorId,createdAt:nowIso,predictionDigest,
+          population:Object.fromEntries(snapshot.periodSpecs.filter(p=>p.key===trial.cycleKey).map(p=>[p.key,p.frozenPopulation])),
+          replayResult:{...replay,periods:[match],predictionDigest,allEvidenceComplete:true},
+        };
+        await store.saveRun(outcome);
+        trial.evaluationRunId=runId;
+        trial.confirmedCaseIds=cases;
+        trial.actionIntents=actions;
       }
       const nextState: TrialState =
         input.disposition === 'RESTORED' ? 'RESTORED' : input.disposition === 'EXPIRED' ? 'EXPIRED' : 'CLOSED';
@@ -4535,6 +4500,7 @@ export class SubtractService {
       const loaded = await this.loadRoutine(ctx, input.mode, input.reviewId, actorId);
       requireParticipant(loaded.config, actorId);
 
+      if (/^jira-worklog:/i.test(input.sourceKey.trim())) throw new AppError('VALIDATION_ERROR', 'Jira worklog identifiers are reserved for imports.', {retryable:false});
       const entry: EffortEntry = {
         id: makeOpaqueId('eff'),
         routineId: loaded.config.id,

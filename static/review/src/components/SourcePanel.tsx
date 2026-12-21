@@ -28,7 +28,6 @@ export function SourcePanel() {
   const [err, setErr] = useState<string | null>(null);
   const [end,setEnd]=useState('');
   const [weeks, setWeeks] = useState(1);
-  const [worklogs, setWorklogs] = useState(false);
   const cancelled = useRef(false);
   const reviewId = view?.reviewId;
 
@@ -52,7 +51,7 @@ export function SourcePanel() {
     for (let guard = 0; guard < 60 && !cancelled.current; guard++) {
       const r: Awaited<ReturnType<typeof callCommand<CaptureResult>>> = cur
         ? await callCommand<CaptureResult>('continueCapture', { commandId: makeCmdId('cc'), reviewId: view.reviewId, mode: 'LIVE', jobId: cur.checkpoint.jobId })
-        : await callCommand<CaptureResult>('capturePage', { commandId: makeCmdId('cap'), reviewId: view.reviewId, mode: 'LIVE', periodKey, historyWeeks: weeks, includeWorklogs: worklogs });
+        : await callCommand<CaptureResult>('capturePage', { commandId: makeCmdId('cap'), reviewId: view.reviewId, mode: 'LIVE', periodKey, historyWeeks: weeks, includeWorklogs: false });
       if (!r.ok) {
         setErr(r.error.message);
         break;
@@ -91,7 +90,6 @@ export function SourcePanel() {
       <div className="grid-2">
         <div className="field"><label htmlFor="cap-end">Final occurrence</label><input id="cap-end" className="input" type="date" value={periodKey} onChange={e=>setEnd(e.target.value)}/></div>
         <div className="field"><label htmlFor="cap-weeks">Weeks of history</label><input id="cap-weeks" type="number" min={1} max={26} className="input num" value={weeks} onChange={(e) => setWeeks(Math.min(26, Math.max(1, Number(e.target.value) || 1)))} /></div>
-        <label className="row" style={{ gap: 6, alignSelf: 'end' }}><input type="checkbox" checked={worklogs} onChange={(e) => setWorklogs(e.target.checked)} /> Also import worklogs (for outcome accounting)</label>
       </div>
       {resumeId && !res ? <div className="callout callout--info section-gap">An unfinished capture from this browser can be resumed. <button type="button" className="btn btn--sm" onClick={() => void drive({ checkpoint: { jobId: resumeId } as JobCheckpoint } as CaptureResult)}>Resume it</button></div> : null}
       {err ? <div className="callout callout--danger section-gap" role="alert">{err}</div> : null}

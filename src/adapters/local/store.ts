@@ -459,7 +459,7 @@ export class LocalTrialStore implements TrialStore {
 
   async saveEffortEntry(installationId: string, entry: EffortEntry): Promise<boolean> {
     const uk = this.k(installationId, entry.routineId, entry.cycleKey, entry.sourceKey);
-    if (this.efforts.has(uk)) return false;
+    if (this.efforts.has(uk) || [...this.efforts].some(([key,row]) => key.startsWith(installationId+"\u0000") && row.id===entry.id)) return false;
     this.efforts.set(uk, clone(entry));
     this.persist();
     return true;

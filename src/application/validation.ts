@@ -43,15 +43,26 @@ export function currentEvidence(snapshot:SnapshotPayload|undefined, now:string){
   return age>=0 && age<=8*86400000;
 }
 
-export async function eligibleRun(store:TrialStore, tenant:string, config:RoutineConfig, runId:string|undefined, target:PeriodWindow, planKey:string, now:string, engineVersion:string) {
-  if (!runId || !config.fieldMap.confirmed || config.discoveryLinks.some(l=>l.status==='SUGGESTED') ||
+export async function eligibleRun(store:TrialStore, tenant:string, config:RoutineConfig, runId:string|undefined, target:PeriodWindow, planKey:string, now:string, engineVersion:string, activePlanHash?:string) {
+  if (!runId || runId.startsWith("outcome-") || !config.fieldMap.confirmed || config.discoveryLinks.some(l=>l.status==='SUGGESTED') ||
     config.confluenceBindings.some(b=>b.status==='NEEDS_REVIEW') || config.concerns.some(c=>c.status==='OPEN')) return false;
   const run=await store.getRun(tenant,runId);
   if(!run || !run.frozen || run.hypothetical || !run.independent || !run.comparison?.allOverallPass ||
     run.routineId!==config.id || run.installationId!==tenant || run.routineVersion!==config.version ||
     run.policyHash!==digestCanonical(config) || run.engineVersion!==engineVersion || run.referenceSetId!==sealId(runId)) return false;
-  const snapshot=(await store.listSnapshots(tenant,config.id))[0];
-  if(!currentEvidence(snapshot,now) || snapshot?.digest!==run.snapshotDigest) return false;
+  const shared = (await store.listSharedTasks(tenant)).filter(r=>r.routineId===config.id && (r.kind??'SHARED')==='SHARED');
+  // Per-review authorization cannot atomically retire a shared input in another review.
+  if(shared.some(r=>config.steps.some(s=>s.id===r.stepId && s.isCurrent) &&
+    (run.planResult.chosenPlan?.planKey!==planKey || !run.planResult.chosenPlan.retainedStepIds.includes(r.stepId)))) return false;
+  const snapshots=await store.listSnapshots(tenant,config.id);
+  const snapshot=snapshots[0];
+  if(!snapshot || !currentEvidence(snapshot,now)) return false;
+  if(snapshot.digest!==run.snapshotDigest){
+    const continuation=snapshot.activeStudy;
+    if(!activePlanHash || !continuation || continuation.planHash!==activePlanHash ||
+      continuation.runId!==runId || continuation.configHash!==run.policyHash || continuation.cycleKey!==target.key ||
+      !currentEvidence(snapshots.find(s=>s.digest===run.snapshotDigest),now)) return false;
+  }
   const ref=await store.getReferenceSet(tenant,sealId(runId));
   if(!ref || ref.routineId!==config.id || ref.sealedBy!==run.evaluatedBy || ref.sealedBy===run.createdBy) return false;
   const expected=applicableRequirementKey(config,target);
@@ -73,7 +84,7 @@ export async function authorityCurrent(store:TrialStore,tenant:string,config:Rou
   });
   if(digestCanonical({...config,sourceRules,version:signed.version,concerns:signed.concerns})!==digestCanonical(signed)) return false;
   if(config.concerns.some(c=>c.status==='OPEN' && (!c.scope || !trial.instructionsRevokedScopes.includes(c.scope)))) return false;
-  return eligibleRun(store,tenant,signed,trial.parallelRunId,trial.periodWindow,trial.planKey,now,engineVersion);
+  return eligibleRun(store,tenant,signed,trial.parallelRunId,trial.periodWindow,trial.planKey,now,engineVersion,trial.planHash);
 }
 
 export async function visiblePopulation(source:WorkSource, config:RoutineConfig, actorId:string) {

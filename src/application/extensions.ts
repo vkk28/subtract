@@ -1,3 +1,5 @@
+import type { EffortEntry } from '@subtract/contracts';
+import { currentEffort } from './worklog-ledger';
 import {
   BreakEvenInputSchema,
   ConfirmBindingInputSchema,
@@ -797,36 +799,71 @@ export function importWorklogs(kit: ServiceKit, ctx: TrustedContext, raw: unknow
     const actorId = actorFor(ctx, input.mode, input);
     const { store, tenantKey, head, config, nowIso } = await kit.load(ctx, input.mode, input.reviewId, actorId);
     requireCoordinator(config, actorId);
-    const window=scheduledWindow(config,input.cycleKey);
-    const seen=new Set((await store.listEffortEntries(tenantKey,config.id)).map(e=>e.sourceKey));
-    let minutes=0;
-    let imported = 0;
-    let duplicates = 0;
-    let restricted = 0;
+    const window = scheduledWindow(config, input.cycleKey);
+    const history = currentEffort(await store.listEffortEntries(tenantKey, config.id));
+    const changes: EffortEntry[] = [];
+    const actions = await store.listActions(tenantKey, config.id, input.cycleKey);
+    const fail = (message: string) => new AppError('VALIDATION_ERROR', message, { retryable: false });
+    if (new Set(input.mappings.map(m => m.issueId)).size !== input.mappings.length)
+      throw fail('Choose a single phase per issue.');
+    let minutes = 0, duplicates = 0, restricted = 0, corrected = 0, missing = 0;
     for (const m of input.mappings) {
-      if(!config.subjects.some(s=>s.id===m.issueId && (!m.scope||s.scope===m.scope)) && !(await store.listActions(tenantKey,config.id,input.cycleKey)).some(a=>a.externalIssueId===m.issueId && a.status==='VERIFIED'))
-        throw new AppError('ACCESS_REQUIRED','Select a captured issue or a verified task for this cycle.',{retryable:false});
-      // Reads run as the signed-in user: restricted worklogs are marked unconfirmed, never trusted silently.
+      if (!config.subjects.some(s => s.id === m.issueId && (!m.scope || s.scope === m.scope)) &&
+          !actions.some(a => a.externalIssueId === m.issueId && a.status === 'VERIFIED'))
+        throw new AppError('ACCESS_REQUIRED', 'Select a captured issue or a verified task for this cycle.', { retryable: false });
+      const prefix = 'jira-worklog:' + digestCanonical(m.issueId) + ':';
+      const prior = new Map(history.filter(e => e.sourceKey.startsWith(prefix)).map(e => [e.sourceKey.split(':')[2]!, e]));
       const logs = await kit.deps.workSource.getWorklogs({ actorId, issueId: m.issueId });
+      const revision = (key: string, old?: EffortEntry) => {
+        const n = old ? Number(old.sourceKey.split(':').at(-1)) + 1 : 1;
+        return { id: 'wl-' + key + '-' + n, sourceKey: prefix + key + ':' + n };
+      };
       for (const wl of logs) {
-        const time=Date.parse(wl.startedAt);
-        if(!(time>Date.parse(window.previousCutoff) && time<=Math.min(Date.parse(window.cutoff),Date.parse(nowIso)))) continue;
-        if(wl.restricted){restricted++;continue;}
-        const key='jira-worklog:'+wl.worklogId;
-        if(seen.has(key)){duplicates++;continue;}
-        seen.add(key);
-        minutes+=Math.round(wl.timeSpentSeconds/60);
-        if(input.previewOnly) continue;
-        const isNew = await store.saveEffortEntry(tenantKey, {
-          id: makeOpaqueId('eff'), routineId: config.id, cycleKey: input.cycleKey, sourceKey: `jira-worklog:${wl.worklogId}`, actorId: wl.authorId, role: m.role, scope: m.scope, phase: m.phase, category: 'OBSERVED', minutes: Math.round(wl.timeSpentSeconds / 60),
-          evidenceQuality: wl.restricted ? 'UNCONFIRMED' : 'VERIFIED_WORKLOG', note: wl.restricted ? 'Restricted worklog; confirm with the author' : 'Imported from Jira worklog', recordedAt: wl.startedAt,
+        const time = Date.parse(wl.startedAt);
+        if (!(time > Date.parse(window.previousCutoff) && time <= Math.min(Date.parse(window.cutoff), Date.parse(nowIso)))) continue;
+        if (wl.restricted || !wl.authorId || wl.authorId === 'unknown') { restricted++; continue; }
+        if (history.some(e => e.sourceKey === 'jira-worklog:' + wl.worklogId))
+          throw fail('A legacy import already contains this worklog. Reconcile the original record first.');
+        const key = digestCanonical(wl.worklogId);
+        const old = prior.get(key);
+        prior.delete(key);
+        if (old && old.cycleKey !== input.cycleKey && old.evidenceQuality !== 'UNCONFIRMED')
+          throw fail('Refresh the previous occurrence before moving this entry.');
+        const value = Math.round(wl.timeSpentSeconds / 60);
+        minutes += value;
+        if (old && old.actorId === wl.authorId && old.minutes === value && old.recordedAt === wl.startedAt &&
+            old.phase === m.phase && old.role === m.role && old.scope === m.scope && old.evidenceQuality === 'VERIFIED_WORKLOG') {
+          duplicates++;
+          continue;
+        }
+        if (old) corrected++;
+        changes.push({
+          ...revision(key, old), routineId: config.id, cycleKey: input.cycleKey, actorId: wl.authorId,
+          role: m.role, scope: m.scope, phase: m.phase, category: 'OBSERVED', minutes: value,
+          evidenceQuality: 'VERIFIED_WORKLOG', note: old ? 'Reconciled Jira worklog' : 'Imported from Jira worklog', recordedAt: wl.startedAt,
         });
-        if (isNew) imported++; else duplicates++;
-        if (wl.restricted) restricted++;
+      }
+      for (const [key, old] of prior) {
+        if (old.cycleKey !== input.cycleKey || old.evidenceQuality === 'UNCONFIRMED') continue;
+        missing++;
+        changes.push({ ...old, ...revision(key, old), minutes: 0, category: 'ESTIMATED',
+          evidenceQuality: 'UNCONFIRMED', note: 'No longer visible within this window. Check access and dates.' });
       }
     }
-    if(!input.previewOnly) await kit.audit(store, tenantKey, config.id, head.revision, actorId, 'IMPORT_WORKLOGS', input.cycleKey, '', 'OK', `Imported ${imported} worklog(s)`, cid, nowIso);
-    return { data: { imported, duplicates, restricted, minutes,from:window.previousCutoff,to:window.cutoff }, meta: meta(head.revision, input.mode, nowIso, cid) };
+    const previewDigest = digestCanonical([tenantKey, actorId, config.id, head.revision, input.cycleKey, input.mappings,
+      history.map(e => e.id).sort(), changes.sort((a,b) => a.id.localeCompare(b.id)), restricted, minutes]);
+    let imported = 0;
+    if (!input.previewOnly) {
+      if (previewDigest !== input.previewDigest) throw fail('The import changed. Preview the current worklogs again.');
+      for (const entry of changes) {
+        if (!await store.saveEffortEntry(tenantKey, entry))
+          throw fail('A worklog is already allocated or changed concurrently. Preview again to reconcile outstanding entries.');
+        imported++;
+      }
+      await kit.audit(store, tenantKey, config.id, head.revision, actorId, 'IMPORT_WORKLOGS', input.cycleKey, '', 'OK',
+        'Ledger revisions ' + imported + ', corrected ' + corrected + ', unavailable ' + missing, cid, nowIso);
+    }
+    return { data: { imported, duplicates, restricted, minutes, corrected, missing, previewDigest, from: window.previousCutoff, to: window.cutoff }, meta: meta(head.revision, input.mode, nowIso, cid) };
   });
 }
 
@@ -841,11 +878,11 @@ export function getBreakEven(kit: ServiceKit, ctx: TrustedContext, raw: unknown)
     const cal = price({ config, startDate: start, count: input.count });
     const checks = cal.strategies.find((s) => s.strategyId === 'checks-everywhere');
     const manual = config.validationPlan?.manualAlternative?.minutesPerOccurrence ?? [];
-    if((!manual.length && !checks) || !cal.strategies.some(s=>s.strategyId==='original') || cal.periods.some(p=>p.proposedMinutes===null))
-      throw new AppError('VALIDATION_ERROR','A complete comparator is unavailable. Record a manual alternative and check coverage first.',{retryable:false});
-    const alt = cal.periods.map((_, i) => (manual.length ? (manual[i] ?? manual[manual.length - 1]!) : (checks?.perPeriodMinutes[i] ?? 0)));
-    const orig = cal.strategies.find((s) => s.strategyId === 'original')?.perPeriodMinutes ?? cal.periods.map(() => 0);
-    const targeted = cal.periods.map((p) => p.proposedMinutes ?? 0);
+    const orig = cal.strategies.find(s=>s.strategyId==='original')?.perPeriodMinutes;
+    const alt = manual.length ? manual : checks?.perPeriodMinutes;
+    const targeted = cal.periods.map(p=>p.proposedMinutes).filter((n):n is number=>n!==null);
+    if (!orig || !alt || [orig,alt,targeted].some(values=>values.length!==input.count || values.some(n=>!Number.isFinite(n))))
+      throw new AppError('VALIDATION_ERROR','Provide one comparator cost per occurrence and check plan coverage.',{retryable:false});
     const be = computeBreakEven({
       labels: cal.periods.map((p) => p.localDate),
       targetedPerOccurrence: targeted,

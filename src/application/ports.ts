@@ -58,6 +58,7 @@ export interface RoutineVersionRow {
 }
 
 export interface SnapshotPayload {
+  activeStudy?: {runId:string; cycleKey:string; planHash:string; configHash:string};
   snapshotId: string;
   routineId: string;
   periodKey: string;

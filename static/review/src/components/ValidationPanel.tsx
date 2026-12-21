@@ -25,7 +25,8 @@ export function ValidationPanel() {
   const runId=picked || frozen[0]?.runId;
   const inParallel = view.state === 'PARALLEL';
   const cellKey = (p: string, o: string) => `${p}::${o}`;
-  const periodKeys = plan ? [...plan.expectedPeriodKeys,...plan.heldOutPeriodKeys] : view.periods.map((p) => p.key);
+  const outcomeDate=frozen.find(r=>r.runId===runId)?.outcomeDate;
+  const periodKeys = outcomeDate ? [outcomeDate] : plan ? [...plan.expectedPeriodKeys,...plan.heldOutPeriodKeys] : view.periods.map((p) => p.key);
   const obligations = cfg.obligations.filter((o) => o.includeInListComparison);
   const incompleteCells = periodKeys.flatMap((p) => obligations.map((o) => ({ p, o: o.id }))).filter(({ p, o }) => (refDraft[cellKey(p, o)]?.size ?? 0) === 0 && !confirmedEmpty[cellKey(p, o)]);
 
@@ -88,7 +89,7 @@ export function ValidationPanel() {
         {inParallel && isCoord ? <button type="button" className="btn btn--sm" style={{ marginLeft: 8 }} disabled={busy} onClick={() => void run('exitParallel', { reason: 'Leaving parallel validation' }, 'Left validation. Runs and evidence are kept.')}>Leave validation without restoring</button> : null}
       </section>
 
-      {frozen.length>0?<label>Frozen study<select className="select" value={runId} onChange={e=>{setPicked(e.target.value);setRefDraft({});setConfirmedEmpty({});}}>{frozen.map((r,i)=><option key={r.runId} value={r.runId}>{i+1} · {formatIsoShort(r.createdAt)}</option>)}</select></label>:null}
+      {frozen.length>0?<label>Frozen study<select className="select" value={runId} onChange={e=>{setPicked(e.target.value);setRefDraft({});setConfirmedEmpty({});}}>{frozen.map((r,i)=><option key={r.runId} value={r.runId}>{i+1} · {r.outcomeDate ? 'Outcome '+r.outcomeDate : formatIsoShort(r.createdAt)}</option>)}</select></label>:null}
       <section className="card" aria-labelledby="vp-3">
         <h3 id="vp-3" className="card__title">3 · Record the reference (independent evaluator)</h3>
         {!isEval ? <p className="muted">Only a designated evaluator records the reference. Missing entries count as incomplete.</p> : (
