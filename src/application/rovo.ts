@@ -244,21 +244,23 @@ export async function handleRovoPriceRequest(
     const bound = config.confluenceBindings.filter((b) => b.status !== 'DISMISSED' && (b.requirementIds.length > 0 || b.requirementId));
     const bySource = new Map<string, string[]>();
     for (const r of config.requirements) {
-      if (!r.sourceRef || !r.active) continue;
-      bySource.set(r.sourceRef, [...(bySource.get(r.sourceRef) ?? []), r.id]);
+      if (!r.active || !(visibility.allowedScopes.has('*') || visibility.allowedScopes.has(r.scope))) continue;
+      // Jira-only requirements have no passage. Keep each independently selectable.
+      const key = r.sourceRef ? `source:${r.sourceRef}` : `requirement:${r.id}`;
+      bySource.set(key, [...(bySource.get(key) ?? []), r.id]);
     }
     const options: RovoClarification['options'] = [
       ...bound.map((b) => ({ label: `Passage “${sanitizeEvidenceText(b.selectedText)}” on ${sanitizeEvidenceText(b.pageTitle)}`, value: b.id, field: 'bindingId' as const })),
       ...[...bySource.values()].map((ids) => {
         const first = config.requirements.find((r) => r.id === ids[0])!;
-        return { label: `${ids.length} requirement(s) like “${sanitizeEvidenceText(first.label)}”`, value: ids.join(','), field: 'requirementIds' as const };
+        return { label: ids.length === 1 ? sanitizeEvidenceText(first.label) : `${ids.length} requirements like “${sanitizeEvidenceText(first.label)}”`, value: ids.join(','), field: 'requirementIds' as const };
       }),
     ];
     return empty(
       {
         question: 'Which specific request should change schedule?',
         options,
-        copyableText: 'Which request do you want to change — for example the Finance full-pack passage, or a specific recipient requirement?',
+        copyableText: 'Which passage or individual requirement should change schedule?',
       },
       config.id,
       title,
@@ -521,7 +523,7 @@ export async function handleRovoExplainGap(
     groupLabel,
     currentMode,
     requirementLabel: gap ? sanitizeEvidenceText(gap.requirementLabel) : '',
-    reasons,
+    reasons: [...new Set(reasons)],
     sourceReferences: [...new Set(sourceRefs)],
     consequenceIfSkipped: consequence,
     highestValueQuestion: redacted ? null : q,
