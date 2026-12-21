@@ -62,6 +62,18 @@ describe('One-cycle trial lifecycle and recovery', () => {
     // Wrong occurrence fails safe to FULL!
     expect((await handleCheckAutomationMode(h.deps, coord, { reviewId: 'live-1', occurrence: '2026-12-11', region: 'north' })).mode).toBe('FULL');
 
+    // Only the active trial can consume its post-cutoff continuation. Another plan fails closed.
+    const snapshot=(await h.store.listSnapshots('inst-1','live-1'))[0]!;
+    const study=await h.store.getRun('inst-1',runId);
+    for(const wrong of [true,false]){
+      const activeStudy={runId,cycleKey:'2026-12-04',planHash:wrong?'other':comp.data.trial.planHash,configHash:study!.policyHash!};
+      const createdAt=wrong?'2026-12-04T14:31:00Z':'2026-12-04T14:32:00Z';
+      h.clock.setIso(createdAt);
+      await h.store.saveSnapshot('inst-1',{...snapshot,activeStudy,createdAt,snapshotId:'new-'+wrong,digest:'refreshed-'+wrong});
+      const result=await handleCheckAutomationMode(h.deps,coord,{reviewId:'live-1',occurrence:'2026-12-04',region:'west'});
+      expect(result.mode).toBe(wrong?'FULL':'CHECK');
+    }
+
     // West submits check with Harbor
     const sub = await h.service.submitCheck(makeLiveCtx('inst-1', 'user-west'), {
       commandId: 'chk1',
@@ -124,6 +136,18 @@ describe('One-cycle trial lifecycle and recovery', () => {
     // Close -> CLOSED, instructionsValid=false, next cycle defaults to FULL (no silent renewal!)
     const closed = await h.service.closeTrial(coord, { commandId: 'cl1', expectedRevision: acknowledged.data.revision, reviewId: 'live-1', mode: 'LIVE', disposition: 'COMPLETED' });
     expect(closed.ok && closed.data.state === 'CLOSED').toBe(true);
+    if(!closed.ok) throw Error(closed.error.message);
+    expect(closed.data.cycleHistory[0]).toMatchObject({assigned:2,acknowledged:2,onTime:2,contacted:1});
+    expect(closed.data.impact.referenceAvailable).toBe(false);
+    const outcome=closed.data.runs.find(r=>r.outcomeDate===base.cycleKey)!;
+    const evaluator=makeLiveCtx('inst-1','user-eval');
+    const seal=await h.service.sealReference(evaluator,{...base,commandId:'outcome-seal',runId:outcome.runId,
+      entries:[{periodKey:base.cycleKey,expectedByObligation:{blocked:['PROJ-102'],moved:['PROJ-104']}}]});
+    if(!seal.ok) throw Error(seal.error.message);
+    const result=await h.service.evaluateRun(evaluator,{...base,commandId:'outcome-score',runId:outcome.runId,referenceSetId:seal.data.referenceSetId});
+    if(!result.ok) throw Error(result.error.message);
+    const history=await h.service.openReview(coord,{reviewId:'live-1',mode:'LIVE'});
+    expect(history.ok && history.data.impact).toMatchObject({expectedCount:2,acknowledgedOnTimeCount:2,contactedCount:1,verifiedSavingsWithheld:true});
     expect((await handleCheckAutomationMode(h.deps, coord, { reviewId: 'live-1', occurrence: '2026-12-04', region: 'north' })).mode).toBe('FULL');
   });
 

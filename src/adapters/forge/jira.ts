@@ -443,7 +443,9 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
   async getWorklogs(params: { issueId: string }): Promise<JiraWorklogRecord[]> {
     const id = validateIssueIdOrKey(params.issueId);
     const out: JiraWorklogRecord[] = [];
-    // Paginate explicitly; never silently cap at the first page.
+    let expected: number | undefined;
+    const seen = new Set<string>();
+    const partial = () => new Error('Incomplete Jira worklog response. Refresh the preview before importing.');
     for (let startAt = 0, guard = 0; guard < 50; guard++) {
       const resp = await executeProductCall(
         () =>
@@ -459,22 +461,27 @@ export class ForgeJiraAdapter implements WorkSource, WorkWriter {
         total?: number;
         worklogs?: Array<{ id: string; author?: { accountId?: string }; timeSpentSeconds?: number; started?: string; visibility?: unknown }>;
       };
-      const page = data.worklogs ?? [];
+      const page = data.worklogs;
+      if (!page || data.startAt !== startAt || data.total === undefined || !Number.isSafeInteger(data.total) ||
+          (expected !== undefined && expected !== data.total) || startAt + page.length > data.total) throw partial();
+      expected = data.total;
       for (const w of page) {
+        if (!w.id || seen.has(w.id) || !w.started || !Number.isSafeInteger(w.timeSpentSeconds) || w.timeSpentSeconds! < 0) throw partial();
+        seen.add(w.id);
         out.push({
           worklogId: String(w.id),
           issueId: id,
           authorId: w.author?.accountId ?? 'unknown',
           timeSpentSeconds: Number(w.timeSpentSeconds ?? 0),
           startedAt: w.started ? new Date(w.started).toISOString() : new Date(0).toISOString(),
-          restricted: Boolean(w.visibility),
+          restricted: Boolean(w.visibility) || !w.author?.accountId,
         });
       }
-      const total = Number(data.total ?? out.length);
       startAt += page.length;
-      if (page.length === 0 || startAt >= total) break;
+      if (startAt === expected) return out;
+      if (!page.length) throw partial();
     }
-    return out;
+    throw partial();
   }
 
   async getCreateMeta(params: { projectKey: string; issueTypeId: string }): Promise<JiraCreateMeta> {

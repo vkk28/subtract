@@ -440,7 +440,7 @@ export async function finalizeCapture(params: {
     sourceRevision: digestCanonical({ boundary: c.boundaryAt, query: c.queryDigest }),
     accessScope: actorId,
     completeness,
-    digest: digestCanonical({ ids: [...subjectIds].sort(), evIds: events.map((e) => e.id).sort(), boundaryAt: c.boundaryAt }),
+    digest: digestCanonical({ subjects, events, periodSpecs, values:derived.values, boundaryAt:c.boundaryAt }),
     baseline: {
       asOf: derived.asOf,
       values: derived.values,

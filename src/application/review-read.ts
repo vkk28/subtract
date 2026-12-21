@@ -32,7 +32,7 @@ export function projectReview(view: ReviewViewPayload, actor: Participant, detai
     view.questions=view.questions.filter(q=>q.ownerActorId===actor.actorId);
     view.approvalBlockReasons=[];
     view.canApprove=false;
-    view.runs=blind ? view.runs.map(r=>({runId:r.runId,createdAt:r.createdAt,frozen:r.frozen,hypothetical:false,
+    view.runs=blind ? view.runs.map(r=>({runId:r.runId,outcomeDate:r.outcomeDate,createdAt:r.createdAt,frozen:r.frozen,hypothetical:false,
       planKey:'Sealed study',planHash:'',predictionDigest:'',proofStatus:'',matchingListPeriods:r.matchingListPeriods,totalPeriods:r.totalPeriods,independent:r.independent})) : [];
     for(const replay of [view.naiveReplay,view.baselineReplay,view.chosenReplay]){
       if(!replay) continue;

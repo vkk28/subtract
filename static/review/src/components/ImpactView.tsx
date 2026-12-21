@@ -4,7 +4,7 @@ import type { BreakEvenResult } from '@subtract/engine';
 import { actorShortName, formatDelta, formatIsoShort, formatMinutes } from '../utils/format.js';
 import { useActions } from './actions.js';
 
-type Phase = 'SETUP' | 'PARALLEL' | 'RECURRING' | 'RECOVERY' | 'CORRECTION' | 'COORDINATION' | 'MAINTENANCE';
+type Phase = 'BASELINE_ESTIMATE' | 'SETUP' | 'PARALLEL' | 'RECURRING' | 'RECOVERY' | 'CORRECTION' | 'COORDINATION' | 'MAINTENANCE';
 
 function BreakEvenChart({ be }: { be: BreakEvenResult }) {
   const w = 560;
@@ -31,12 +31,15 @@ function BreakEvenChart({ be }: { be: BreakEvenResult }) {
 export function ImpactView() {
   const { view, run, read, busy, isSample } = useActions();
   const [issue,setIssue]=useState('');
+  const [digest,setDigest]=useState('');
+  const [selectedDate,setDate]=useState('');
   const [preview,setPreview]=useState('');
   const [phase, setPhase] = useState<Phase>('RECURRING');
   const [category, setCategory] = useState<'OBSERVED' | 'ESTIMATED' | 'MODELED'>('OBSERVED');
   const [minutes, setMinutes] = useState('');
   const [note, setNote] = useState('');
   const [formErr, setFormErr] = useState<string | null>(null);
+  const [forecastError,setForecastError]=useState('');
   const [be, setBe] = useState<{ breakEven: BreakEvenResult; manualAlternativeSource: string } | null>(null);
   const [setup, setSetup] = useState(0);
   const [validation, setValidation] = useState(0);
@@ -49,16 +52,18 @@ export function ImpactView() {
   useEffect(() => {
     if (!view || !startDate) return;
     setBe(null);
+    setForecastError('');
     const mine = ++seq.current;
     void (async () => {
       const res = await read<{ breakEven: BreakEvenResult; manualAlternativeSource: string }>('getBreakEven', { startDate: isSample ? '2026-11-06' : startDate, count: 4, oneTimeSetupMinutes: setup, oneTimeValidationMinutes: validation, recurringOverheadMinutes: overhead, missedCheckProbabilityPercent: missPct });
-      if (mine === seq.current && res.ok) setBe(res.data);
+      if (mine !== seq.current) return;
+      if (res.ok) setBe(res.data); else setForecastError(res.error.message);
     })();
   }, [reviewId,startDate,view?.actorId,view?.revision, setup, validation, overhead, missPct]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!view) return null;
   const { impact, effortEntries, cycleHistory, auditEvents, config } = view;
-  const cycleKey = view.trial?.cycleKey ?? view.periods[view.periods.length - 1]?.localDate ?? view.now.slice(0, 10);
+  const cycleKey = (selectedDate || undefined) ?? view.trial?.cycleKey ?? view.periods[view.periods.length - 1]?.localDate ?? view.now.slice(0, 10);
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormErr(null);
@@ -79,6 +84,7 @@ export function ImpactView() {
       <section className="card" aria-labelledby="res-h">
         <h2 id="res-h" className="card__title">Results</h2>
         <p className="card__subtitle">Modeled forecasts and observed outcomes are kept apart. Savings are shown as verified only when every check below passes.</p>
+        {!isSample && <p>Outcomes for {cycleHistory.filter(c=>c.disposition==='COMPLETED').sort((a,b)=>b.recordedAt.localeCompare(a.recordedAt))[0]?.cycleKey ?? 'the current occurrence'}. Score the frozen outcome in Validation after closing a cycle.</p>}
         <div className="grid-4 section-gap">
           <div className="kpi"><div className="kpi__label">Today’s work (modeled)</div><div className="kpi__value num">{formatMinutes(impact.originalCostMinutes)}</div></div>
           <div className="kpi"><div className="kpi__label">Observed trial effort</div><div className="kpi__value num" data-testid="observed-trial">{impact.observedTrialCostMinutes === null ? 'Not recorded' : formatMinutes(impact.observedTrialCostMinutes)}</div><div className="kpi__meta">{basis} basis</div></div>
@@ -118,16 +124,17 @@ export function ImpactView() {
               <tbody>{be.breakEven.points.map((p) => <tr key={p.occurrence}><th scope="row">{p.label}</th><td className="num">{p.targetedCumulative}</td><td className="num">{p.alternativeCumulative}</td><td className="num">{p.originalCumulative}</td></tr>)}</tbody>
             </table>
           </>
-        ) : <p className="muted">Calculating…</p>}
+        ) : <p className="muted">{forecastError || 'Calculating…'}</p>}
       </section>
 
       <section className="card" aria-labelledby="eff-h">
         <h2 id="eff-h" className="card__title">Record effort</h2>
         <p className="card__subtitle">Include setup, parallel validation, recurring work, coordination, corrections and recovery. A person’s entry is a self-report; only an import from Jira can be marked as a verified worklog.</p>
+        {!isSample && <label>Occurrence<input className="input" type="date" value={cycleKey} onChange={e=>{setDate(e.target.value);setPreview('');}} /></label>}
         <form onSubmit={(e) => void add(e)} className="grid-4 section-gap" style={{ alignItems: 'end' }}>
           <div className="field"><label htmlFor="eff-phase">Phase</label>
             <select id="eff-phase" className="select" value={phase} onChange={(e) => setPhase(e.target.value as Phase)}>
-              {(['SETUP', 'PARALLEL', 'RECURRING', 'RECOVERY', 'CORRECTION', 'COORDINATION', 'MAINTENANCE'] as Phase[]).map((p) => <option key={p} value={p}>{p.charAt(0) + p.slice(1).toLowerCase()}</option>)}
+              {(['BASELINE_ESTIMATE','SETUP', 'PARALLEL', 'RECURRING', 'RECOVERY', 'CORRECTION', 'COORDINATION', 'MAINTENANCE'] as Phase[]).map((p) => <option key={p} value={p}>{p.charAt(0) + p.slice(1).toLowerCase().replace('_',' ')}</option>)}
             </select></div>
           <div className="field"><label htmlFor="eff-cat">Kind</label>
             <select id="eff-cat" className="select" value={category} onChange={(e) => setCategory(e.target.value as typeof category)}>
@@ -144,12 +151,12 @@ export function ImpactView() {
             {view.trial?.actionIntents.filter(a=>a.externalIssueId && a.status==='VERIFIED').map(a=><option key={a.actionId} value={a.externalIssueId}>{a.externalIssueKey}</option>)}
           </select></label>
           <button className="btn" disabled={!issue||busy} onClick={async()=>{
-            const r=await read<{from:string;to:string;minutes:number;restricted:number}>('importWorklogs',{cycleKey,commandId:'preview-'+Date.now(),previewOnly:true,mappings:[{issueId:issue,phase}]});
-            if(r.ok) setPreview([issue,phase,cycleKey].join('|')+' · '+r.data.from+' through '+r.data.to+' · '+r.data.minutes+' min · restricted entries skipped '+r.data.restricted);
+            const r=await read<{from:string;to:string;minutes:number;restricted:number;corrected:number;missing:number;previewDigest:string}>('importWorklogs',{cycleKey,commandId:'preview-'+Date.now(),previewOnly:true,mappings:[{issueId:issue,phase}]});
+            if(r.ok) {setDigest(r.data.previewDigest);setPreview([issue,phase,cycleKey].join('|')+' · '+r.data.from+' through '+r.data.to+' · '+r.data.minutes+' min · restricted entries skipped '+r.data.restricted+' · corrections '+r.data.corrected+' · no longer visible (withhold) '+r.data.missing);}
             else setFormErr(r.error.message);
           }}>Preview import</button>
           {preview.startsWith([issue,phase,cycleKey].join('|')+' · ') && <p>{preview.substring(preview.indexOf(' · ')+3)} <button className="btn" onClick={async()=>{
-            const r=await run('importWorklogs',{cycleKey,mappings:[{issueId:issue,phase}]},'Worklogs checked and imported.');
+            const r=await run('importWorklogs',{cycleKey,previewDigest:digest,mappings:[{issueId:issue,phase}]},'Worklogs checked and imported.');
             if(r.ok)setPreview('');else if(!r.stale)setFormErr(r.error.message);
           }}>Import visible entries</button></p>}
         </details>:null}
@@ -169,8 +176,8 @@ export function ImpactView() {
           <p className="muted">Completed, expired and restored cycles all stay visible, including failed ones.</p>
           <table className="data-table" style={{ width: '100%' }}>
             <caption className="sr-only">Cycle history</caption>
-            <thead><tr><th scope="col">Cycle</th><th scope="col">Outcome</th><th scope="col">Recorded</th></tr></thead>
-            <tbody>{cycleHistory.map((c) => <tr key={`${c.cycleKey}-${c.revision}`}><th scope="row" className="num">{c.cycleKey}</th><td>{c.disposition.toLowerCase()}</td><td className="num">{formatIsoShort(c.recordedAt)}</td></tr>)}</tbody>
+            <thead><tr><th scope="col">Cycle</th><th scope="col">Outcome</th><th scope="col">Assigned / acknowledged / on time / contacted</th><th scope="col">Recorded</th></tr></thead>
+            <tbody>{cycleHistory.map((c) => <tr key={`${c.cycleKey}-${c.revision}`}><th scope="row" className="num">{c.cycleKey}</th><td>{c.disposition.toLowerCase()}</td><td>{c.assigned} / {c.acknowledged} / {c.onTime} / {c.contacted}</td><td className="num">{formatIsoShort(c.recordedAt)}</td></tr>)}</tbody>
           </table>
         </section>
       ) : null}

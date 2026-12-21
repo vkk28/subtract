@@ -15,7 +15,7 @@ export interface ImpactInput {
   /** Modeled cost of the original routine over the compared period (staff-minutes). */
   originalCostMinutes: number;
   /** Modeled cost of the strongest manual alternative over the same period. */
-  bestManualCostMinutes: number;
+  bestManualCostMinutes: number | null;
   effortEntries: ReadonlyArray<EffortEntry>;
   /**
    * Required cases from an independently sealed reference. `null` means no complete independent
@@ -51,7 +51,7 @@ export interface ImpactSummary {
   allTrialCostMinutes: number;
   recurringTrialCostMinutes: number;
   originalCostMinutes: number;
-  bestManualCostMinutes: number;
+  bestManualCostMinutes: number | null;
   /** Modeled comparison: originalCostMinutes - observed trial cost. Labeled modeled. Null with no observed trial cost. */
   rawNetTimeReturnedMinutes: number | null;
   rawIncrementOverManualMinutes: number | null;
@@ -163,7 +163,7 @@ export function computeImpact(input: ImpactInput): ImpactSummary {
   const observedTrialCostMinutes = trialObservedEntries > 0 ? allTrialCostMinutes : null;
   const observedBaselineCostMinutes = baselineObservedEntries > 0 ? baselineObservedMinutes : null;
   const rawNet = observedTrialCostMinutes === null ? null : input.originalCostMinutes - observedTrialCostMinutes;
-  const rawInc = observedTrialCostMinutes === null ? null : input.bestManualCostMinutes - observedTrialCostMinutes;
+  const rawInc = observedTrialCostMinutes === null || input.bestManualCostMinutes === null ? null : input.bestManualCostMinutes - observedTrialCostMinutes;
 
   const withheldReasons: string[] = [];
   const resolutionSteps: string[] = [];

@@ -103,4 +103,17 @@ test('three producers answer their own source questions after ordinary setup',as
   await lead.getByTestId('capture-btn').click();
   await expect(lead.getByTestId('capture-status')).toContainText('3 case(s) read');
   await expect(lead.getByTestId('capture-status')).toContainText('Complete.');
+
+  // The Jira fixture changes independently. Only the ordinary Results controls touch the ledger.
+  h.jira.worklogs.push({issueId:'200',worklogId:'901',authorId:'user-Moss',startedAt:'2026-10-29T10:00:00Z',timeSpentSeconds:420,restricted:false});
+  await lead.getByTestId('nav-trials').click();
+  await lead.getByRole('tab',{name:'Results'}).click();
+  await lead.getByLabel('Occurrence',{exact:true}).fill('2026-10-30');
+  await lead.getByText(/Import Jira worklogs for/).click();
+  await lead.getByLabel('Issue for recurring').selectOption('200',{timeout:4000});
+  await lead.getByRole('button',{name:'Preview import'}).click();
+  await expect(lead.getByText(/7 min · restricted entries skipped/)).toBeVisible();
+  await lead.getByRole('button',{name:'Import visible entries'}).click();
+  await expect(lead.getByRole('cell',{name:'Jira worklog',exact:true})).toBeVisible();
+  await expect(lead.getByTestId('verified-net')).toHaveText('Withheld');
 });
