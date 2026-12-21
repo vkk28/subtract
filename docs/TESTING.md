@@ -12,21 +12,36 @@ The wrapper selects an unused loopback port and refuses an existing server. With
 
 ## Evidence for the release
 
-20 December 2026 · [application source 2f81c58](https://github.com/vkk28/subtract/commit/2f81c5834eace70af88ee9e3f77a06ebeadcddf8) · [release and CI](BUILD_STATUS.md) · [test-to-feature map](../PROGRESS.md)
+21 December 2026 · [release source and CI](BUILD_STATUS.md) · [test-to-feature map](../PROGRESS.md)
 
 | Role and precondition | Expected | Observed | Status |
 |---|---|---|---|
 | Developer, Node 24 and locked dependencies | Typecheck, lint, unit, integration, contract, build, asset and manifest gates succeed | See release counts and CI | Local pass |
 | Coordinator, producer and evaluator on local ports | Unvalidated work stays original, exact evidence permits progression, stale authority fails | [Regression suite](../tests/regression) and [lifecycle](../tests/integration/trial-lifecycle.test.ts) exercise service commands | Local pass |
 | Two simulated identities with a shared store | Draft survives reload and remains private | [Browser test](../tests/e2e/shared.spec.ts) resumes a named draft only as creator | Local pass |
-| Three producers and a coordinator, simulated Jira | Create from scratch, confirm origins, compare calendar, capture three cases | 210 today, 35 ordinary, 190 close, 295 for November. Draft alternatives 20 and 55. Three captured | Local pass |
+| Three producers and a coordinator, simulated Jira | Create from scratch, confirm origins, compare calendar, capture three cases | 210 today, 35 ordinary, 190 close, 295 for November. Draft alternatives 20 and 55. Three captured. Previewed and imported seven Jira fixture minutes. Verified savings stayed withheld | Local pass |
 | Synthetic reviewer, Chromium | Recover Harbor without changing Beacon, see break-even reverse | [Browser assertions](../tests/e2e/review.spec.ts), light/dark, axe and narrow widths | Local pass |
-| Coordinator, 151 × 26 and 1,001 × 8, local Jira adapter | Review fits [Forge response limit](https://developer.atlassian.com/platform/forge/limits-invocation/) and last issue remains reachable | 2,737 and 1,367 KiB respectively, last page retrieved. Earlier payloads were 5,376,679 and 6,679,101 bytes | Local pass |
+| Coordinator, 151 × 26 and 1,001 × 8, local Jira adapter | Review fits [Forge response limit](https://developer.atlassian.com/platform/forge/limits-invocation/) and last issue remains reachable | 2,734 and 1,366 KiB respectively, last page retrieved. Earlier payloads were 5,376,679 and 6,679,101 bytes | Local pass |
 | Contributor, full manifest | Authenticated Forge lint returns no issues | CLI accepted eight scopes. Reduced five-scope schema validated offline | Pass for lint only |
-| Independent admin with new Jira site | Install, migrate, open sample and create live routine | No independent site or account supplied | Pending |
+| Non-contributor administrator, fresh isolated site, production 2.1.0 | Install Jira alone, wait for storage, open sample, create a live review | Installation succeeded. Sample recovered Harbor while provisioning. Restored saved group and Labels mapping after reload, created a review, captured one empty Jira page | Pass |
+| Same administrator and site | Add Confluence without replacing Jira | Installer confirmed success. Forge listed both products on major 2 | Pass for installation only |
 | Separate business teams | Comparable time and independently verified actions | No participants or measurements | Pending |
 
 The browser host double replaces only the Forge bridge in the test context. The full multi-owner lifecycle is covered in parts by service tests. A continuous browser journey from setup through restoration remains open. Local volume checks measure serialized responses, excluding hosted latency, SQL limits, throttling and large individual field values.
+
+## Built sample measurements
+
+On 21 December 2026, Node 24.24.0 and local headless Chromium ran the production assets with the synthetic eight-Friday sample. After `npm run build`, run `node scripts/measure-sample.mjs`. Each pair uses a fresh context followed by a second page in that context. Times are medians of three pairs, from navigation to a visible control. A local verification run was also active. These timings exclude Atlassian hosting, bridge and product latency.
+
+| Local path | Cold ms | Warm ms | Total JS bytes | Gzip bytes |
+|---|---:|---:|---:|---:|
+| Workspace to Decisions button | 268 | 196 | 885,235 | 258,732 |
+| Issue panel to Open review | 979 | 950 | 890,286 | 260,641 |
+| Workspace through West recovery, click to result | 23 | 38 | 918,146 | 269,536 |
+
+The final row times just the click and response. Byte counts include all distinct JavaScript chunks loaded along each path, including the local sample engine. Gzip sizes are calculated from the files. Cached transfers can be smaller. The 271.72 kB entry chunk (84.51 kB gzipped) grew from 260.90 kB (81.37 kB). All three sample paths together with their dependencies exceed the older 763 kB single chunk. These figures do not establish a reduction in total download.
+
+One in-memory capture run measured 24 ms for 151 issues over one week, 27 ms over 26 weeks and 45 ms for 1,001 issues over eight weeks. The respective serialized responses were 715, 2,734 and 1,366 KiB. Repeat the [volume tests](../tests/regression/capture-budget.test.ts) to check the payloads. Hosted capture, recovery latency and long-history SQL throughput still require live measurements.
 
 ## Clean-site verification checklist
 

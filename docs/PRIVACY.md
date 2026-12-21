@@ -1,5 +1,10 @@
 # SUBTRACT — Privacy, Security & Data Handling
 
+**Production distribution.** The private link supports Jira alone. Confluence requires an additional selection. The installer was tested on an isolated site. No installer link, tenant identifier, user identity or live customer record is included in this report.
+
+**Worklog reconciliation.** History capture does not import effort. A coordinator explicitly previews a mapped issue as the current Jira user. Imports retain author, start time, rounded minutes, role, phase and hashed source identifiers. The identifiers are pseudonymous. Reconciliation appends revisions and keeps earlier rows for the review retention period. An inaccessible or removed log becomes unconfirmed on the next successful reconciliation. A failed read cannot establish removal.
+
+
 > The eight-scope build uses Jira account IDs and display names for setup. Saved drafts may contain this information before a routine exists. Delete abandoned drafts separately. Archive preserves history. Purge leaves a retention tombstone and does not delete Jira work or Confluence pages.
 
 ## 1. Access Control & Identity

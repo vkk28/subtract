@@ -1,12 +1,12 @@
 # SUBTRACT verification map
 
-20 December 2026 · [Release record](docs/BUILD_STATUS.md) · [Test procedure](docs/TESTING.md)
+21 December 2026 · [Release record](docs/BUILD_STATUS.md) · [Test procedure](docs/TESTING.md)
 
 A check marks the named local observation only. The Forge deployment, installation by a non-contributor and measured business outcomes have separate evidence requirements. The [original brief](SUBTRACT_CODEGEIST_2026_IMPLEMENTATION.md) sets the broader goals.
 
 | Section | Implementation and local evidence | Outstanding proof |
 |---|---|---|
-| 1 · Scope | ✓ Node 24, lockfile, fresh loopback port in `scripts/browser-tests.mjs` | Dedicated tenant |
+| 1 · Scope | ✓ Node 24, fresh loopback ports, dedicated cloud tenant | Additional test identities |
 | 2 · Regressions | ✓ [R01–R11](tests/regression/r01-r11.test.ts) and cases below | Multi-account replay |
 | 3 · Boundaries | ✓ `src/application/auth.ts`, [authorization](tests/integration/authorization.test.ts) | Product permission changes |
 | 4 · Capture and retention | ✓ `capture.ts`, `jobs.ts`, [volume](tests/regression/capture-budget.test.ts), [retention](tests/regression/connected-flows.test.ts) | Real SQL retries and revocation between pages |
@@ -16,11 +16,11 @@ A check marks the named local observation only. The Forge deployment, installati
 | 8 · Presentation | ✓ Same browser suite, narrow widths, motion, themes and axe | Forge frame sizing |
 | 9 · Validation | ✓ [validation](src/application/validation.ts), [release cases](tests/regression/release.test.ts) | Prospective independent study |
 | 10 · Execution | ✓ [service](src/application/service.ts), [lifecycle](tests/integration/trial-lifecycle.test.ts), [persistence](tests/integration/persistence.test.ts) | Real expiry, duplicate delivery and uncertain writes |
-| 11 · Outcomes | ✓ [impact](packages/engine/src/impact.ts), [withholding](tests/unit/engine-impact.test.ts) | Historical verification, edited worklogs, paired pilot |
+| 11 · Outcomes | ✓ [Closed cycle](src/application/outcomes.ts), [versioned worklog tests](tests/regression/worklog.test.ts), [withholding](tests/unit/engine-impact.test.ts) | Independent live scoring and paired pilot |
 | 12 · Wording | ✓ [extensions](src/application/extensions.ts), [connected flows](tests/regression/connected-flows.test.ts) | Real page and Graph changes |
 | 13 · Last dependency | ✓ [replacement](tests/regression/replace-at-source.test.ts) rejects invented evidence | Real source timing and separate monitored cycle |
 | 14 · Reuse | ✓ [shared work](tests/regression/release.test.ts), [reminders](tests/regression/connected-flows.test.ts) | Cross-routine recovery under concurrency |
-| 15 · Release | [Build record](docs/BUILD_STATUS.md) and [operations](docs/INSTALL.md) | Distribution and independent install |
+| 15 · Release | ✓ [Production sharing and independent installation](docs/BUILD_STATUS.md) · [operations](docs/INSTALL.md) | Major scope upgrade |
 | 16 · README | [Walkthrough](README.md) and screenshots from A09 | Actual pilot evidence remains absent |
 
 ## Regression observations

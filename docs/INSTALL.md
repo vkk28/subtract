@@ -2,14 +2,14 @@
 
 ## Install from an invitation
 
-Forge production 2.0.0 is deployed. Production link verification is pending. See the [release record](BUILD_STATUS.md) before relying on a particular version.
+Production sharing is enabled for the full Jira app. A non-contributor administrator tested the private link on a new site. See the [release record](BUILD_STATUS.md) for the source and build.
 
 1. Obtain a private SUBTRACT installation invitation from the app owner. For this full build use an organization administrator with Jira installation rights on an isolated site. Check the app name, publisher, destination and permissions against the table below before accepting. Stop if a product, site or scope differs.
-2. Select Jira. If the installer offers Jira alone, start there and verify first use. Add Confluence for passage analysis on an authorized test space. Record exactly which choices were available.
+2. Select your approved site. Leave Confluence unchecked and install Jira first. Wait for **Installation successful**. To add Confluence, reopen the same private invitation, check that Jira shows **Installation already exists**, select Confluence on that same site and click **Install**. This authorizes the optional page integration. Confirm the site before both steps.
 3. In Jira open **Apps → SUBTRACT**. While SQL provisions, try the isolated sample. Reset it, return to live work and verify that there is no sample routine in your list. A second non-participant should see no new routine after setup.
 4. Use **Start a review** with a disposable project, then follow section 5. Finish the [clean-site checklist](TESTING.md) before allowing any skipped work.
 
-The publisher must check product selection and distribution eligibility in the [Forge console](https://developer.atlassian.com/platform/forge/distribute-your-apps/). The manifest has no paid license flag. Marketplace submission status and sharing settings need separate console confirmation. Keep installation links private.
+The owner enabled sharing in the [Forge console](https://developer.atlassian.com/platform/forge/distribute-your-apps/). The full manifest declares no paid license. The console showed no Marketplace listing. Keep the invitation private and recheck distribution eligibility before changing licensing or listing status.
 
 ## 1. Prerequisites
 
@@ -129,7 +129,7 @@ Every error response includes a stable `code`, safe message, `retryable` flag, s
 
 | Error code | Meaning & recovery |
 |---|---|
-| `SCHEMA_PENDING` | Forge SQL is still provisioning/migrating. Click **Retry provisioning check** or use the sample. |
+| `SCHEMA_PENDING` | While storage provisions, choose **Try again** or **Open the sample instead**. Return to live work after provisioning. |
 | `ACCESS_REQUIRED` | Missing Jira/Confluence permission or unmapped participant role. Verify project access and re-consent if prompted. |
 | `FIELD_UNMAPPED` | Confirm the Jira field mapping preview before capturing history. |
 | `PARTIAL_SOURCE` | Missing/denied issue or repeated cursor during capture. Run prospective parallel validation instead of trusting incomplete history. |
