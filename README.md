@@ -80,7 +80,7 @@ The [browser tests](tests/e2e) include a second scenario built from an empty sto
 
 ## Install on Jira
 
-**[Forge production 2.2.0](docs/BUILD_STATUS.md)** is shared by private invitation. A site administrator outside the app’s contributor list installed Jira alone on a new site, then connected Confluence. The same review survived the update to 2.2.0 and captured a synthetic Jira task.
+**[Forge production 2.3.0](docs/BUILD_STATUS.md)** is shared by private invitation. A site administrator outside the app’s contributor list installed Jira alone on a new site, then connected Confluence. The same review captured a synthetic Jira task and remained available after both minor updates.
 
 1. Ask the owner for the private installation link. Use an organization administrator with Jira installation rights. Check the [eight scopes](docs/INSTALL.md) and [data handling](docs/PRIVACY.md).
 2. Choose the dedicated site and install Jira. Connect Confluence on that site only if you want passage analysis.
@@ -114,6 +114,6 @@ flowchart TD
 
 Closing a completed cycle freezes that date’s cases. A separate evaluator scores them against an independent list. Results keep the original follow-ups and acknowledgments with that cycle. If a Jira worklog changes, the coordinator can preview the correction before importing it. [See the ledger tests](tests/regression/worklog.test.ts).
 
-Rovo and MCP expose read-only pricing and gap explanations. Automation checks the current occurrence and defaults to FULL when authority cannot be verified. The team retains a manual fallback. No customer is contacted automatically.
+The [hosted checks](docs/BUILD_STATUS.md) show how the scheduler expired a parallel trial while original work continued and how [MCP](docs/INSTALL.md#optional-mcp-check) priced a request without changing it. Rovo Chat remains unverified. Automation checks the current occurrence and defaults to FULL when authority cannot be verified. The team retains a manual fallback. No customer is contacted automatically.
 
 [Validation rules](src/application/validation.ts) · [Recovery tests](tests/integration/trial-lifecycle.test.ts) · [Volume tests](tests/regression/capture-budget.test.ts) · [Known limits](docs/BUILD_STATUS.md) · [Verification map](PROGRESS.md)
