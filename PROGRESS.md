@@ -20,7 +20,7 @@ A check marks the named local observation only. The Forge deployment, installati
 | 12 · Wording | ✓ [extensions](src/application/extensions.ts), [connected flows](tests/regression/connected-flows.test.ts) | Page changes and pagination after [one Graph match](docs/BUILD_STATUS.md) |
 | 13 · Last dependency | ✓ [replacement](tests/regression/replace-at-source.test.ts) rejects invented evidence | Real source timing and separate monitored cycle |
 | 14 · Reuse | ✓ [shared work](tests/regression/release.test.ts), [reminders](tests/regression/connected-flows.test.ts) | Cross-routine recovery under concurrency |
-| 15 · Release | ✓ [Production 2.4.0, Developer Console Subtract brand + avatar, and independent installation](docs/BUILD_STATUS.md) · [operations](docs/INSTALL.md) | Proof-site admin UI re-check for 2.4.0 and major scope upgrade |
+| 15 · Release | ✓ [Production 2.4.0, Developer Console Subtract brand + avatar, live Jira global/issue-panel verification, and independent installation](docs/BUILD_STATUS.md) · [operations](docs/INSTALL.md) | Live write-side Decision Record smoke, Confluence 2.4.0 re-check, Rovo Chat, and major scope upgrade |
 | 16 · README | ✓ [Walkthrough](README.md), canonical Subtract mark, refreshed A09 screenshots, MCP skill | Actual pilot evidence remains absent |
 
 ## Acceptance & podium additions (22 December 2026)
