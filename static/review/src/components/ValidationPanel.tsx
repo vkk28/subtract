@@ -1,11 +1,25 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReviewViewPayload } from '../../../../src/application/service.js';
 import { formatIsoShort } from '../utils/format.js';
 import { useActions } from './actions.js';
 
+interface AdjudicationItem {
+  adjudicationId: string;
+  runId: string;
+  periodKey: string;
+  obligationId: string;
+  subjectId: string | null;
+  kind: 'CORRECTION' | 'DISCREPANCY_OPEN' | 'DISCREPANCY_RESOLVED' | 'CONFIRM_MISS' | 'CONFIRM_EXTRA';
+  authorId: string;
+  createdAt: string;
+  supersedesId: string | null;
+  rationale: string;
+  evidenceRef: string;
+}
+
 /** Independent validation as a first-class workflow: agree the test, freeze predictions, record the reference, compare. */
 export function ValidationPanel() {
-  const { view, run, busy, isSample } = useActions();
+  const { view, run, read, busy, isSample } = useActions();
   const [picked,setPicked]=useState('');
   const [expected, setExpected] = useState('');
   const [heldOut, setHeldOut] = useState('');
@@ -16,6 +30,23 @@ export function ValidationPanel() {
   const [msg, setMsg] = useState<string | null>(null);
   const [refDraft, setRefDraft] = useState<Record<string, Set<string>>>({});
   const [confirmedEmpty, setConfirmedEmpty] = useState<Record<string, boolean>>({});
+  const [adjs, setAdjs] = useState<AdjudicationItem[]>([]);
+  const [adjKind, setAdjKind] = useState<AdjudicationItem['kind']>('DISCREPANCY_OPEN');
+  const [adjRationale, setAdjRationale] = useState('');
+  const [adjEvidence, setAdjEvidence] = useState('');
+  const [adjErr, setAdjErr] = useState<string | null>(null);
+  const selectedRunId = picked || view?.runs.filter((r) => r.frozen)[0]?.runId || '';
+  const reviewId = view?.reviewId;
+
+  useEffect(() => {
+    if (!reviewId) return;
+    let active = true;
+    void read<{ adjudications: AdjudicationItem[] }>('listAdjudications', { runId: selectedRunId || undefined }).then((r) => {
+      if (active && r.ok) setAdjs(r.data.adjudications);
+    });
+    return () => { active = false; };
+  }, [reviewId, selectedRunId, view?.revision, read]);
+
   if (!view) return null;
   const cfg = view.config;
   const isCoord = view.actorRoles.includes('COORDINATOR');
@@ -145,6 +176,76 @@ export function ValidationPanel() {
         {frozen.length > 0 && inParallel && isCoord ? (
           <div className="row section-gap"><button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => void run('completeParallel', { runId }, 'Validation recorded for this cycle.')}>Use the selected scored run for this cycle</button></div>
         ) : null}
+      </section>
+
+      <section className="card" aria-labelledby="vp-5" data-testid="adjudication-panel">
+        <h3 id="vp-5" className="card__title">5 · Append-only adjudication &amp; discrepancy log</h3>
+        <p className="muted">Original scores and references stay immutable. Unresolved discrepancies withhold verified savings; a run author cannot self-adjudicate their own run.</p>
+        {adjs.length > 0 ? (
+          <table className="data-table section-gap" style={{ width: '100%' }}>
+            <thead><tr><th scope="col">When</th><th scope="col">Kind</th><th scope="col">Period</th><th scope="col">Rationale</th><th scope="col">Evidence</th></tr></thead>
+            <tbody>
+              {adjs.map((a) => (
+                <tr key={a.adjudicationId}>
+                  <td className="num">{formatIsoShort(a.createdAt)}</td>
+                  <td>{a.kind.replace(/_/g, ' ').toLowerCase()}</td>
+                  <td className="num">{a.periodKey}</td>
+                  <td>{a.rationale}</td>
+                  <td className="muted">{a.evidenceRef || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : <p className="muted section-gap">No corrections or discrepancies recorded yet.</p>}
+        {runId && (isEval || isCoord) ? (
+          <div className="grid-3 section-gap" style={{ alignItems: 'end' }}>
+            <div className="field">
+              <label htmlFor="adj-kind">Entry type</label>
+              <select id="adj-kind" className="select" value={adjKind} onChange={(e) => setAdjKind(e.target.value as AdjudicationItem['kind'])}>
+                <option value="DISCREPANCY_OPEN">Open discrepancy</option>
+                <option value="DISCREPANCY_RESOLVED">Resolve discrepancy (evaluator)</option>
+                <option value="CONFIRM_MISS">Confirm miss (evaluator)</option>
+                <option value="CONFIRM_EXTRA">Confirm extra (evaluator)</option>
+                <option value="CORRECTION">Append correction</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="adj-rat">Rationale</label>
+              <input id="adj-rat" className="input" value={adjRationale} onChange={(e) => setAdjRationale(e.target.value)} placeholder="Explain what differed and why" />
+            </div>
+            <div className="field">
+              <label htmlFor="adj-ev">Evidence reference</label>
+              <input id="adj-ev" className="input" value={adjEvidence} onChange={(e) => setAdjEvidence(e.target.value)} placeholder="Jira key or note" />
+            </div>
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={busy || !adjRationale.trim() || !obligations[0]}
+              onClick={async () => {
+                setAdjErr(null);
+                const r = await read<{ adjudication: AdjudicationItem }>('recordAdjudication', {
+                  commandId: `adj-${Date.now().toString(36)}`,
+                  runId,
+                  periodKey: periodKeys[0] ?? view.now.slice(0, 10),
+                  obligationId: obligations[0]!.id,
+                  kind: adjKind,
+                  rationale: adjRationale.trim(),
+                  evidenceRef: adjEvidence.trim(),
+                });
+                if (r.ok) {
+                  setAdjs((prev) => [...prev, r.data.adjudication]);
+                  setAdjRationale('');
+                  setAdjEvidence('');
+                } else {
+                  setAdjErr(r.error.message);
+                }
+              }}
+            >
+              Append entry
+            </button>
+          </div>
+        ) : null}
+        {adjErr ? <div className="callout callout--danger section-gap" role="alert">{adjErr}</div> : null}
       </section>
     </div>
   );

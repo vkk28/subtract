@@ -199,6 +199,9 @@ export async function runOverdueRecoverySweep(
         // Independent groups keep their approved instruction; only the groups that failed their gate revert.
         const revoked = [...new Set([...trial.instructionsRevokedScopes, ...missingScopes])];
         const allRevoked = Object.keys(trial.modeByScope).every((s) => revoked.includes(s));
+        const alreadyLogged = new Set(
+          trial.recoveryLog.filter((l) => l.fact === 'INSTRUCTION_REVOKED').map((l) => l.scope),
+        );
         const nextTrial = {
           ...trial,
           instructionsValid: allRevoked ? false : trial.instructionsValid,
@@ -206,7 +209,9 @@ export async function runOverdueRecoverySweep(
           restoredScopes: [...new Set([...trial.restoredScopes, ...missingScopes])],
           recoveryLog: [
             ...trial.recoveryLog,
-            ...missingScopes.map((sc) => ({ scope: sc, fact: 'INSTRUCTION_REVOKED' as const, at: nowIso, by: 'system:scheduler', reason: `No confirmed answer by ${trial.checkGateAt}` })),
+            ...missingScopes
+              .filter((sc) => !alreadyLogged.has(sc))
+              .map((sc) => ({ scope: sc, fact: 'INSTRUCTION_REVOKED' as const, at: nowIso, by: 'system:scheduler', reason: `No confirmed answer by ${trial.checkGateAt}` })),
           ],
           recoveryReason: `Recovery gate (${trial.checkGateAt}) reached without a confirmed answer for: ${missingScopes.join(', ')}.`,
           escalated: true,

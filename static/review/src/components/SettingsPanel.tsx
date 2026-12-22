@@ -69,7 +69,7 @@ export function SettingsPanel({ onPurged }: { onPurged: () => void }) {
         <Modal open title="Delete this review" onClose={() => setPreview(null)}
           footer={<><button type="button" className="btn" onClick={() => setPreview(null)}>Cancel</button><button type="button" className="btn btn--danger" disabled={busy || Boolean(preview.blocked) || typed !== preview.exactTitle} onClick={async () => { const r = await read<{ purged: boolean }>('purgeReview', { commandId: `purge-${Date.now()}`, confirmTitle: typed }); if (r.ok) { setPreview(null); onPurged(); } else setErr(r.error.message); }}>Delete permanently</button></>}>
           {preview.blocked ? <div className="callout callout--warn">{preview.blocked}</div> : null}
-          <p>This removes SUBTRACT’s records: {Object.entries(preview.willDelete).map(([k, v]) => `${v} ${k.replace(/([A-Z])/g, ' $1').toLowerCase()}`).join(', ')}.</p>
+          <p>This removes Subtract’s records: {Object.entries(preview.willDelete).map(([k, v]) => `${v} ${k.replace(/([A-Z])/g, ' $1').toLowerCase()}`).join(', ')}.</p>
           <p className="muted">{preview.preserved.jiraIssuesAndConfluencePages}</p>
           <ul>{preview.consequences.map((c) => <li key={c}>{c}</li>)}</ul>
           <div className="field"><label htmlFor="purge-title">Type the exact title to confirm: <strong>{preview.exactTitle}</strong></label><input id="purge-title" className="input" value={typed} onChange={(e) => setTyped(e.target.value)} /></div>

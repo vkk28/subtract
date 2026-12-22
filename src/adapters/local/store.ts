@@ -7,9 +7,11 @@ import type {
   TargetedResponse,
 } from '@subtract/contracts';
 import type {
+  AdjudicationRecordRow,
   CapturePart,
   CasUpdateParams,
   CycleRecordRow,
+  DecisionRecordRow,
   RoutineHeadRow,
   RoutineVersionRow,
   NotificationRow,
@@ -48,6 +50,8 @@ interface SerializedState {
   tombstones?: Array<[string, { by: string; at: string }]>;
   sharedTasks?: Array<[string, SharedTaskRow]>;
   notifications?: Array<[string, NotificationRow]>;
+  decisionRecords?: Array<[string, DecisionRecordRow]>;
+  adjudications?: Array<[string, AdjudicationRecordRow]>;
 }
 
 function clone<T>(v: T): T {
@@ -74,6 +78,8 @@ export class LocalTrialStore implements TrialStore {
   private readonly tombstones = new Map<string, { by: string; at: string }>();
   private readonly sharedTasks = new Map<string, SharedTaskRow>();
   private readonly notifications = new Map<string, NotificationRow>();
+  private readonly decisionRecords = new Map<string, DecisionRecordRow>();
+  private readonly adjudications = new Map<string, AdjudicationRecordRow>();
   private readonly migrationDriver: MigrationDriver;
   private readonly onPersist?: (json: string) => void;
   private schemaReadyOverride?: boolean;
@@ -124,6 +130,8 @@ export class LocalTrialStore implements TrialStore {
       tombstones: [...this.tombstones.entries()],
       sharedTasks: [...this.sharedTasks.entries()],
       notifications: [...this.notifications.entries()],
+      decisionRecords: [...this.decisionRecords.entries()],
+      adjudications: [...this.adjudications.entries()],
     };
     return JSON.stringify(data);
   }
@@ -169,6 +177,10 @@ export class LocalTrialStore implements TrialStore {
       for (const [k, v] of data.tombstones ?? []) this.tombstones.set(k, v);
       for (const [k, v] of data.sharedTasks ?? []) this.sharedTasks.set(k, v);
       for (const [k, v] of data.notifications ?? []) this.notifications.set(k, v);
+      this.decisionRecords.clear();
+      this.adjudications.clear();
+      for (const [k, v] of data.decisionRecords ?? []) this.decisionRecords.set(k, v);
+      for (const [k, v] of data.adjudications ?? []) this.adjudications.set(k, v);
     } catch {
       // ignore corrupt persisted snapshot and let sample re-seed cleanly
     }
@@ -599,7 +611,46 @@ export class LocalTrialStore implements TrialStore {
     this.captureParts.delete(this.k(installationId, captureId, kind, partNumber));
   }
 
+  async saveDecisionRecord(installationId: string, record: DecisionRecordRow): Promise<void> {
+    const key = this.k(installationId, record.recordId);
+    if (!this.decisionRecords.has(key)) {
+      this.decisionRecords.set(key, clone(record));
+      this.persist();
+    }
+  }
+
+  async getDecisionRecord(installationId: string, recordId: string): Promise<DecisionRecordRow | null> {
+    const r = this.decisionRecords.get(this.k(installationId, recordId));
+    return r ? clone(r) : null;
+  }
+
+  async listDecisionRecords(installationId: string, routineId: string): Promise<DecisionRecordRow[]> {
+    const prefix = `${installationId}\u0000`;
+    return [...this.decisionRecords.entries()]
+      .filter(([k, r]) => k.startsWith(prefix) && r.routineId === routineId)
+      .map(([, r]) => clone(r))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async saveAdjudication(installationId: string, row: AdjudicationRecordRow): Promise<void> {
+    const key = this.k(installationId, row.adjudicationId);
+    if (!this.adjudications.has(key)) {
+      this.adjudications.set(key, clone(row));
+      this.persist();
+    }
+  }
+
+  async listAdjudications(installationId: string, routineId: string, runId?: string): Promise<AdjudicationRecordRow[]> {
+    const prefix = `${installationId}\u0000`;
+    return [...this.adjudications.entries()]
+      .filter(([k, r]) => k.startsWith(prefix) && r.routineId === routineId && (!runId || r.runId === runId))
+      .map(([, r]) => clone(r))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
   async purgeRoutine(installationId: string, routineId: string): Promise<void> {
+    for (const [k, v] of [...this.decisionRecords.entries()]) if (k.startsWith(`${installationId}\u0000`) && v.routineId === routineId) this.decisionRecords.delete(k);
+    for (const [k, v] of [...this.adjudications.entries()]) if (k.startsWith(`${installationId}\u0000`) && v.routineId === routineId) this.adjudications.delete(k);
     for (const [k, v] of [...this.captureParts.entries()]) if (k.startsWith(`${installationId}\u0000`) && v.routineId === routineId) this.captureParts.delete(k);
     this.archives.delete(this.k(installationId, routineId));
     for (const [k, v] of [...this.sharedTasks.entries()]) if (k.startsWith(`${installationId}\u0000`) && v.routineId === routineId) this.sharedTasks.delete(k);
@@ -644,6 +695,8 @@ export class LocalTrialStore implements TrialStore {
       this.tombstones,
       this.sharedTasks,
       this.notifications,
+      this.decisionRecords,
+      this.adjudications,
     ]) {
       for (const k of [...m.keys()]) {
         if (k.startsWith(prefix)) m.delete(k);

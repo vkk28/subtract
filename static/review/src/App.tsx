@@ -14,6 +14,7 @@ import {
   type SurfaceKind,
 } from './bridge.js';
 import { ActionsContext, type ActionsApi, type RunResult } from './components/actions.js';
+import { BrandMark } from './components/BrandMark.js';
 import { CycleBanner } from './components/CycleBanner.js';
 import { ErrorBanner } from './components/ErrorBanner.js';
 import { Header } from './components/Header.js';
@@ -22,6 +23,8 @@ import { MyWorkView } from './components/MyWorkView.js';
 const DecisionsView = lazy(() => import('./components/DecisionsView.js').then((m) => ({ default: m.DecisionsView })));
 const TrialsResultsView = lazy(() => import('./components/TrialsResultsView.js').then((m) => ({ default: m.TrialsResultsView })));
 const SetupWizard = lazy(() => import('./components/SetupWizard.js').then((m) => ({ default: m.SetupWizard })));
+const SandboxBuilder = lazy(() => import('./components/SandboxBuilder.js').then((m) => ({ default: m.SandboxBuilder })));
+const DecisionRecordModal = lazy(() => import('./components/DecisionRecordView.js').then((m) => ({ default: m.DecisionRecordModal })));
 const IssuePanelSurface = lazy(() => import('./components/IssuePanelSurface.js').then((m) => ({ default: m.IssuePanelSurface })));
 const ContextMenuSurface = lazy(() => import('./components/ContextMenuSurface.js').then((m) => ({ default: m.ContextMenuSurface })));
 const AutomationConfigSurface = lazy(() => import('./components/AutomationConfigSurface.js').then((m) => ({ default: m.AutomationConfigSurface })));
@@ -58,6 +61,8 @@ export function App() {
   const [work, setWork] = useState<{ items: WorkItem[] | null; loading: boolean; error: string | null }>({ items: null, loading: false, error: null });
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [wizard, setWizard] = useState(false);
+  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
   const [scenarioKey, setScenarioKey] = useState<'commercial' | 'hr'>('commercial');
   const [sampleActorId, setSampleActorId] = useState<string | undefined>();
   const [scope, setScope] = useState<string | undefined>();
@@ -163,6 +168,7 @@ export function App() {
       if (!mounted) return;
       if (link.view) setDestination(link.view);
       setScope(link.scope);
+      if (link.recordId) setActiveRecordId(link.recordId);
 
       if (!h.isForge) {
         setMode('SAMPLE');
@@ -210,8 +216,8 @@ export function App() {
   // Keep the URL in step with the screen.
   useEffect(() => {
     if (booting || surface !== 'globalPage') return;
-    void writeDeepLink({ reviewId: view?.reviewId, view: destination, scope, cycle: view?.trial?.cycleKey });
-  }, [booting, surface, view?.reviewId, view?.trial?.cycleKey, destination, scope]);
+    void writeDeepLink({ reviewId: view?.reviewId, view: destination, scope, cycle: view?.trial?.cycleKey, recordId: activeRecordId ?? undefined });
+  }, [booting, surface, view?.reviewId, view?.trial?.cycleKey, destination, scope, activeRecordId]);
 
   /* ─────────── Actions shared with every screen ─────────── */
   const run = useCallback<ActionsApi['run']>(
@@ -336,7 +342,7 @@ export function App() {
   if (booting) {
     return (
       <main className="main-wrap main-wrap--narrow" id="main-content">
-        <div className="card" role="status">Loading SUBTRACT…</div>
+        <div className="card" role="status">Loading Subtract…</div>
       </main>
     );
   }
@@ -345,7 +351,7 @@ export function App() {
   const recovery = liveFailure ? (
     <main className="main-wrap main-wrap--narrow" id="main-content" data-testid="live-failure">
       <div className="card stack">
-        <div className="row"><img src="./subtract-logo.svg" alt="" width={24} height={24} aria-hidden="true" /><strong>SUBTRACT</strong></div>
+        <div className="row"><BrandMark size={24} decorative /><strong>Subtract</strong></div>
         <ErrorBanner error={error} onDismiss={() => setError(null)} />
         <p className="muted">Nothing was changed. No sample data is shown in place of your live reviews.</p>
         <div className="row">
@@ -432,10 +438,23 @@ export function App() {
       <main className="main-wrap" id="main-content" tabIndex={-1}>
         <ErrorBanner error={error} onDismiss={() => setError(null)} onRetry={() => void reload()} />
         <Suspense fallback={fallback}>
-          {!isSample && view?.actorRoles.includes('EVALUATOR') ? <ValidationPanel key={view.reviewId}/> : wizard ? (
+          {!isSample && view?.actorRoles.includes('EVALUATOR') ? <ValidationPanel key={view.reviewId}/> : sandboxOpen ? (
+            <SandboxBuilder
+              onCancel={() => setSandboxOpen(false)}
+              onCreated={(created) => {
+                setSandboxOpen(false);
+                setView(created);
+                setSampleActorId(created.actorId);
+                void loadRoutines('SAMPLE');
+                setDestination('decisions');
+                announce(`Opened custom sandbox routine: ${created.config.title}.`);
+              }}
+            />
+          ) : wizard ? (
             <SetupWizard
               hostIssueKey={hostIssueKey}
               onCancel={() => setWizard(false)}
+              onOpenSandbox={isSample ? () => { setWizard(false); setSandboxOpen(true); } : undefined}
               onCreated={(id) => {
                 setWizard(false);
                 void (async () => {
@@ -453,6 +472,7 @@ export function App() {
               hasReviews={routines.length > 0 || Boolean(view)}
               onRefresh={() => void loadWork(mode, sampleActorId)}
               onStartReview={() => (isSample ? void loadSample(scenarioKey) : setWizard(true))}
+              onOpenSandbox={isSample ? () => setSandboxOpen(true) : undefined}
               openReview={(id, dest, sc) => go(dest, { reviewId: id, scope: sc })}
             />
           ) : !view ? (
@@ -465,6 +485,9 @@ export function App() {
           ) : (
             <TrialsResultsView />
           )}
+          {activeRecordId && view ? (
+            <DecisionRecordModal recordId={activeRecordId} onClose={() => setActiveRecordId(null)} />
+          ) : null}
         </Suspense>
       </main>
     </ActionsContext.Provider>

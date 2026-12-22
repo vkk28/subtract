@@ -6,6 +6,7 @@ import {
   CadenceSchema,
   type DisclosureLevelSchema,
   EnvironmentModeSchema,
+  EventRecordSchema,
   FieldMapSchema,
   IsoInstantSchema,
   LocalDateSchema,
@@ -41,6 +42,23 @@ export const WhatIfOverrideSchema = z.object({
   routeConfirmed: z.record(z.string(), z.boolean()).default({}),
   /** Override response for (periodKey::scope) with null to simulate missing reply (G11). */
   missingReplyKeys: z.array(z.string()).default([]),
+  /** Perturb recorded events (change value, move timestamp across cutoff, or drop) for break-the-recommendation testing. */
+  eventOverrides: z
+    .array(
+      z.object({
+        eventId: OpaqueIdSchema,
+        newValue: z.string().nullable().optional(),
+        observableAt: IsoInstantSchema.optional(),
+        removed: z.boolean().optional(),
+      }),
+    )
+    .default([]),
+  /** Add synthetic counterfactual events in preview only (never written to store or Jira). */
+  addedEvents: z.array(EventRecordSchema).default([]),
+  /** Simulate owner or backup unavailability during preview. */
+  unavailableActors: z.array(OpaqueIdSchema).default([]),
+  /** Require full close-level detail on specific dates during preview. */
+  forceCloseDates: z.array(LocalDateSchema).default([]),
   /**
    * Changes to when specific requirements apply. ADD keeps existing obligations in force;
    * REPLACE only when the change explicitly replaces them. Never selected by category.
@@ -453,9 +471,12 @@ export const RovoPriceRequestInputSchema = z
     anchorDate: LocalDateSchema.optional(),
     /** Required for AD_HOC: the explicit dates the request applies to. */
     dates: z.array(LocalDateSchema).max(16).optional(),
-    /** The specific request: a bound passage or explicit requirement IDs. Never chosen by category. */
+    /** The specific request: a bound passage, explicit requirement IDs, or a human label query. Never chosen by category. */
     bindingId: OpaqueIdSchema.optional(),
     requirementIds: z.array(OpaqueIdSchema).max(50).optional(),
+    requirementQuery: z.string().min(1).max(200).optional(),
+    /** Explicitly distinguish ADD (keep existing schedule in force) from REPLACE (swap the target requirements' schedule). */
+    changeMode: z.enum(['ADD', 'REPLACE']).optional(),
     count: z.number().int().min(1).max(12).default(4),
   })
   .refine((v) => Boolean(v.reviewId || v.reviewName), 'Provide reviewId or reviewName');
@@ -467,8 +488,10 @@ export const RovoExplainGapInputSchema = z
     /** Optional: a frozen run; defaults to the current plan. */
     runId: OpaqueIdSchema.optional(),
     gapId: OpaqueIdSchema.optional(),
-    /** Human group name or ID, e.g. "West". */
+    /** Human group name or ID, e.g. "West", or "all" for routine-wide summary. */
     group: z.string().min(1).max(120).optional(),
+    /** Optional local occurrence date (YYYY-MM-DD) derived from the routine calendar when omitted. */
+    occurrence: LocalDateSchema.optional(),
   })
   .refine((v) => Boolean(v.reviewId || v.reviewName), 'Provide reviewId or reviewName');
 

@@ -41,7 +41,7 @@ export function describeError(e: ErrorPayload): { headline: string; hint?: strin
     AMBIGUOUS_CONTEXT: 'More than one review matches.',
     RETENTION_BLOCKED: 'Finish the current cycle first.',
     VALIDATION_ERROR: 'Something in the form needs attention.',
-    SCHEMA_PENDING: 'SUBTRACT is still setting up storage.',
+    SCHEMA_PENDING: 'Subtract is still setting up storage.',
     RATE_LIMITED: 'Jira is busy right now.',
     WRITE_UNCERTAIN: 'Jira did not confirm the change.',
     INTERNAL_ERROR: 'Something went wrong on our side.',

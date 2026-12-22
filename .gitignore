@@ -13,3 +13,4 @@ manifest.reduced.yml
 .forge/
 AGENT_HANDOFF.md
 .live-verify/
+.tools/

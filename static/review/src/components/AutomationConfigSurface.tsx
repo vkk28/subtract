@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReviewViewPayload } from '../../../../src/application/service.js';
 import type { AutomationModeResult } from '../../../../src/application/automation.js';
 import { callCommand, onAutomationSubmit, submitAutomationConfig } from '../bridge.js';
+import { BrandMark } from './BrandMark.js';
 
 interface AutomationConfigSurfaceProps {
   /** Sample view (standalone preview). In Forge the surface configures a live routine instead. */
@@ -95,8 +96,8 @@ export function AutomationConfigSurface({ view, isForge = false, savedInputs, on
       <div className="card stack">
         <div className="row row--between">
           <div className="row">
-            <img src="./subtract-logo.svg" alt="" width={20} height={20} aria-hidden="true" />
-            <strong style={{ fontSize: 14 }}>Automation: Check SUBTRACT cycle mode</strong>
+            <BrandMark size={20} decorative />
+            <strong style={{ fontSize: 14 }}>Automation: Check Subtract cycle mode</strong>
           </div>
           {onBackToGlobal ? (
             <button type="button" className="btn btn--sm btn--subtle" onClick={onBackToGlobal}>

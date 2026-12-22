@@ -117,3 +117,73 @@ export const RoutineSetupSchema = z.object({
   retentionDays: z.number().int().min(1).max(3650).default(90),
 });
 export type RoutineSetup = z.infer<typeof RoutineSetupSchema>;
+
+/**
+ * Schema for building a blank-state, unfamiliar custom routine inside the isolated sample workspace
+ * (no Jira writes, zero precomputed answers — runs through the real engine).
+ */
+export const SandboxEventInputSchema = z.object({
+  subjectId: OpaqueIdSchema,
+  field: z.string().min(1).max(120),
+  oldValue: z.string().nullable().default(null),
+  newValue: z.string().nullable(),
+  observableAt: z.string().min(10).max(40),
+  authorId: OpaqueIdSchema.optional(),
+});
+
+export const SandboxReplyInputSchema = z.object({
+  periodDate: LocalDateSchema,
+  scopeId: OpaqueIdSchema,
+  kind: z.enum(['ITEMS', 'NONE', 'CANNOT_VERIFY', 'PENDING']),
+  subjectIds: z.array(OpaqueIdSchema).default([]),
+  evidencePointer: z.string().max(300).default(''),
+});
+
+export const SandboxSubjectInputSchema = z.object({
+  id: OpaqueIdSchema,
+  key: z.string().min(1).max(60),
+  label: z.string().min(1).max(160),
+  scopeId: OpaqueIdSchema,
+  initialStatus: z.string().max(80).default('Open'),
+  initialDate: z.string().max(40).nullable().default(null),
+});
+
+export const CustomSandboxRoutineSchema = z.object({
+  title: z.string().min(1).max(160),
+  description: z.string().max(1000).default(''),
+  zone: IanaZoneSchema.default('UTC'),
+  dayOfWeek: z.number().int().min(1).max(7).default(5),
+  cutoff: LocalTimeSchema.default('13:00'),
+  delivery: LocalTimeSchema.default('17:00'),
+  closeRule: z.enum(['LAST_OCCURRENCE_OF_MONTH', 'NONE', 'EXPLICIT']).default('LAST_OCCURRENCE_OF_MONTH'),
+  explicitCloseDates: z.array(LocalDateSchema).default([]),
+  periodDates: z.array(LocalDateSchema).min(1).max(8),
+  outputLabel: z.string().min(1).max(120).default('Weekly decision list'),
+  outputMinutes: NonNegIntSchema.default(15),
+  historyMinutes: NonNegIntSchema.nullable().default(15),
+  snapshotMinutes: NonNegIntSchema.nullable().default(10),
+  includeCloseControl: z.boolean().default(true),
+  decisionKind: z.enum(['DATE_AND_STATUS', 'STATUS_ONLY', 'UNCONFIRMED_FACT']).default('DATE_AND_STATUS'),
+  statusFieldLabel: z.string().min(1).max(80).default('Blocked items'),
+  dateFieldLabel: z.string().min(1).max(80).default('Date changes'),
+  groups: z
+    .array(
+      z.object({
+        id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/),
+        label: z.string().min(1).max(100),
+        ownerName: z.string().min(1).max(100),
+        packMinutes: NonNegIntSchema,
+        checkMinutes: NonNegIntSchema.nullable().default(15),
+        dateOrigin: SourceOriginSchema.default('UNKNOWN'),
+        statusOrigin: SourceOriginSchema.default('INDEPENDENT'),
+        privateDateSource: z.boolean().default(false),
+      }),
+    )
+    .min(1)
+    .max(8),
+  subjects: z.array(SandboxSubjectInputSchema).max(40).default([]),
+  events: z.array(SandboxEventInputSchema).max(80).default([]),
+  replies: z.array(SandboxReplyInputSchema).max(40).default([]),
+  jiraDateDeliverableGroups: z.array(z.string()).default([]),
+});
+export type CustomSandboxRoutine = z.infer<typeof CustomSandboxRoutineSchema>;

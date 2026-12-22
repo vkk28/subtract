@@ -328,7 +328,7 @@ export function previewWording(kit: ServiceKit, ctx: TrustedContext, raw: unknow
       partial = config.discoveryLinks.some((l) => l.status === 'INACCESSIBLE');
     }
     const start = resolveOccurrenceDate(input.startDate, config.dayOfWeek);
-    const preview = previewWordingChange({ config, requirementIds: ids, to: input.to, startDate: start, count: input.count, partialDiscovery: partial });
+    const preview = previewWordingChange({ config, requirementIds: ids, to: input.to, startDate: start, count: input.count, partialDiscovery: partial, mode: input.changeMode });
     return { data: { status: 'clarification' in preview ? 'NEEDS_CLARIFICATION' : 'OK', preview: 'clarification' in preview ? null : preview, clarification: 'clarification' in preview ? preview.clarification : null }, meta: meta(0, input.mode, nowIso, cid) };
   });
 }
@@ -474,23 +474,33 @@ export function getRetirementReport(kit: ServiceKit, ctx: TrustedContext, raw: u
 
 export async function sharedUnionPreview(kit: ServiceKit, ctx: TrustedContext, actorId: string, mode: EnvironmentMode, nowIso: string) {
   const { store, tenantKey } = kit.resolveStore(ctx, mode);
-  const rows = (await store.listSharedTasks(tenantKey)).filter((r) => r.status === 'CONFIRMED' && (r.kind ?? 'SHARED') === 'SHARED');
-  const routines = new Map<string, RoutineConfig>();
-  for (const r of rows) {
-    if (routines.has(r.routineId)) continue;
-    const c = await loadLiveCandidateConfig(kit, ctx, mode, r.routineId, actorId);
-    if (c) routines.set(r.routineId, c);
+  const baseSharedRows = (await store.listSharedTasks(tenantKey)).filter((r) => r.status === 'CONFIRMED' && (r.kind ?? 'SHARED') === 'SHARED');
+  const sharedByTask = new Map<string, Array<{ routineId: string; stepId: string }>>();
+  for (const r of baseSharedRows) {
+    sharedByTask.set(r.taskKey, [...(sharedByTask.get(r.taskKey) ?? []), { routineId: r.routineId, stepId: r.stepId }]);
   }
-  const date = resolveOccurrenceDate(nowIso.slice(0, 10), 5);
-  const plans = [...routines.values()].flatMap((c) => {
-    const period = buildPeriodWindow(date, addDaysLocal(date, -7), { zone: c.zone, cutoff: c.cutoff, delivery: c.delivery, closeRule: 'NONE' });
+  const visibleRoutines = new Map<string, RoutineConfig>();
+  for (const r of baseSharedRows) {
+    if (visibleRoutines.has(r.routineId)) continue;
+    const c = await loadLiveCandidateConfig(kit, ctx, mode, r.routineId, actorId);
+    if (c) visibleRoutines.set(r.routineId, c);
+  }
+  const plans: Array<{ config: RoutineConfig; plan: NonNullable<ReturnType<typeof choose>['chosenPlan']> }> = [];
+  for (const c of visibleRoutines.values()) {
+    const date = upcoming(c, nowIso).localDate;
+    const period = buildPeriodWindow(date, addDaysLocal(date, -7), {
+      zone: c.zone,
+      cutoff: c.cutoff,
+      delivery: c.delivery,
+      dayOfWeek: c.dayOfWeek,
+      closeRule: c.closeRule,
+      explicitCloseDates: c.explicitCloseDates,
+    });
     const m = compile(c, period);
     const p = m.ok ? choose(m.model, { maxAlternatives: 1 }).chosenPlan : null;
-    return p ? [{ config: c, plan: p }] : [];
-  });
-  const byKey = new Map<string, Array<{ routineId: string; stepId: string }>>();
-  for (const r of rows) byKey.set(r.taskKey, [...(byKey.get(r.taskKey) ?? []), { routineId: r.routineId, stepId: r.stepId }]);
-  return unionCost(plans, [...byKey.entries()].map(([taskKey, occurrences]) => ({ taskKey, occurrences })));
+    if (p) plans.push({ config: c, plan: p });
+  }
+  return unionCost(plans, [...sharedByTask.entries()].map(([taskKey, occurrences]) => ({ taskKey, occurrences })));
 }
 
 /* ───────────────────────── §14 follow-up, My work ───────────────────────── */
@@ -878,8 +888,9 @@ export function getBreakEven(kit: ServiceKit, ctx: TrustedContext, raw: unknown)
     const cal = price({ config, startDate: start, count: input.count });
     const checks = cal.strategies.find((s) => s.strategyId === 'checks-everywhere');
     const manual = config.validationPlan?.manualAlternative?.minutesPerOccurrence ?? [];
+    const customManual = input.manualPerOccurrence && input.manualPerOccurrence.length === input.count ? input.manualPerOccurrence : null;
     const orig = cal.strategies.find(s=>s.strategyId==='original')?.perPeriodMinutes;
-    const alt = manual.length ? manual : checks?.perPeriodMinutes;
+    const alt = customManual ?? (manual.length ? manual : checks?.perPeriodMinutes);
     const targeted = cal.periods.map(p=>p.proposedMinutes).filter((n):n is number=>n!==null);
     if (!orig || !alt || [orig,alt,targeted].some(values=>values.length!==input.count || values.some(n=>!Number.isFinite(n))))
       throw new AppError('VALIDATION_ERROR','Provide one comparator cost per occurrence and check plan coverage.',{retryable:false});
@@ -895,7 +906,18 @@ export function getBreakEven(kit: ServiceKit, ctx: TrustedContext, raw: unknown)
       recoveryMinutesPerMiss: input.recoveryMinutesPerMiss,
       basis: 'FORECAST',
     });
-    return { data: { breakEven: be, manualAlternativeSource: manual.length ? 'Recorded by the team before the recommendation' : 'Short checks everywhere with full detail at close (computed)' }, meta: meta(0, input.mode, nowIso, cid) };
+    return {
+      data: {
+        breakEven: be,
+        perOccurrence: { labels: cal.periods.map((p) => p.localDate), original: orig, manual: alt, targeted },
+        manualAlternativeSource: customManual
+          ? 'Edited buyer comparator (unsaved forecast)'
+          : manual.length
+            ? 'Recorded by the team before the recommendation'
+            : 'Short checks everywhere with full detail at close (computed)',
+      },
+      meta: meta(0, input.mode, nowIso, cid),
+    };
   });
 }
 

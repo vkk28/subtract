@@ -160,7 +160,7 @@ export async function callCommand<T>(
         ok: false,
         error: {
           code: 'INTERNAL_ERROR',
-          message: 'Could not reach the SUBTRACT backend function. Check connectivity and retry.',
+          message: 'Could not reach the Subtract backend function. Check connectivity and retry.',
           retryable: true,
           nextAction: 'Retry or switch to the bundled offline sample workspace.',
           correlationId: 'bridge-err',
@@ -184,7 +184,7 @@ export async function openRovoAssistant(prompt: string): Promise<{ opened: boole
     if (!bridge) return { opened: false, reason: 'Rovo bridge unavailable.' };
     const available = await bridge.rovo.isEnabled();
     if (!available) return { opened: false, reason: 'Rovo is not enabled on this Atlassian site.' };
-    await bridge.rovo.open({ type: 'forge', agentKey: 'subtract-reviewer-agent', agentName: 'SUBTRACT Reviewer', prompt });
+    await bridge.rovo.open({ type: 'forge', agentKey: 'subtract-reviewer-agent', agentName: 'Subtract Reviewer', prompt });
     return { opened: true };
   } catch {
     return { opened: false, reason: 'Could not open Rovo sidebar; use the deterministic clarification below.' };
@@ -262,6 +262,7 @@ export interface DeepLink {
   view?: Destination;
   scope?: string;
   cycle?: string;
+  recordId?: string;
 }
 
 type ForgeHistory = {
@@ -286,7 +287,7 @@ function parseSearch(search: string): DeepLink {
   const p = new URLSearchParams(search);
   const view = p.get('view') ?? p.get('tab');
   const dest: Destination | undefined = view === 'work' || view === 'decisions' || view === 'trials' ? view : undefined;
-  return { reviewId: p.get('reviewId') ?? undefined, view: dest, scope: p.get('scope') ?? undefined, cycle: p.get('cycle') ?? undefined };
+  return { reviewId: p.get('reviewId') ?? undefined, view: dest, scope: p.get('scope') ?? undefined, cycle: p.get('cycle') ?? undefined, recordId: p.get('recordId') ?? undefined };
 }
 
 /** Reads the destination from the host URL. Never contains customer text or case IDs. */
@@ -302,6 +303,7 @@ export async function writeDeepLink(link: DeepLink): Promise<void> {
   if (link.view) p.set('view', link.view);
   if (link.scope) p.set('scope', link.scope);
   if (link.cycle) p.set('cycle', link.cycle);
+  if (link.recordId) p.set('recordId', link.recordId);
   const qs = p.toString();
   const history = await getHistory();
   if (history) {

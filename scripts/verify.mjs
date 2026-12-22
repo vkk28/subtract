@@ -1,6 +1,10 @@
 import { execFileSync } from 'node:child_process';
+import { assertSubtractIsolation } from './lib/isolation-guard.mjs';
+
+assertSubtractIsolation();
 
 const steps = [
+  ['isolation guard', ['run', 'guard:isolation']],
   ['typecheck', ['run', 'typecheck']],
   ['lint', ['run', 'lint']],
   ['test (unit, contracts, integration)', ['test']],

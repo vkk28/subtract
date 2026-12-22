@@ -1,5 +1,6 @@
 import type { SourceOrigin } from '@subtract/contracts';
 import { openGlobalReview } from '../bridge.js';
+import { BrandMark } from './BrandMark.js';
 import { CheckForm } from './CheckForm.js';
 import { useActions } from './actions.js';
 
@@ -16,7 +17,7 @@ export function IssuePanelSurface({ issueKey, candidates, onPick, onSwitchActor,
     return (
       <main className="main-wrap main-wrap--narrow" id="main-content" data-testid="issue-panel-surface">
         <div className="card stack">
-          <div className="row"><img src="./subtract-logo.svg" alt="" width={20} height={20} aria-hidden="true" /><strong>SUBTRACT</strong></div>
+          <div className="row"><BrandMark size={20} decorative /><strong>Subtract</strong></div>
           {candidates.length > 1 ? (
             <>
               <p><strong>This issue is part of {candidates.length} reviews.</strong> Choose the one you mean.</p>
@@ -25,7 +26,7 @@ export function IssuePanelSurface({ issueKey, candidates, onPick, onSwitchActor,
           ) : (
             <div className="callout callout--info" data-testid="issue-empty">
               <strong>No review you can open covers this issue yet.</strong>
-              <div className="muted">If this is part of a recurring report, start a review of it from SUBTRACT in the app menu. If a review should already include it, ask its coordinator to add you.</div>
+              <div className="muted">If this is part of a recurring report, start a review of it from Subtract in the app menu. If a review should already include it, ask its coordinator to add you.</div>
             </div>
           )}
         </div>
@@ -45,7 +46,7 @@ export function IssuePanelSurface({ issueKey, candidates, onPick, onSwitchActor,
     <main className="main-wrap main-wrap--narrow" id="main-content" data-testid="issue-panel-surface">
       <div className="card stack">
         <div className="row row--between">
-          <div className="row"><img src="./subtract-logo.svg" alt="" width={20} height={20} aria-hidden="true" /><strong>SUBTRACT</strong>{isSample ? <span className="sample-pill">Sample</span> : null}</div>
+          <div className="row"><BrandMark size={20} decorative /><strong>Subtract</strong>{isSample ? <span className="sample-pill">Sample</span> : null}</div>
           <button type="button" className="btn btn--sm" onClick={() => (onBackToGlobal ? onBackToGlobal() : void openGlobalReview(view.reviewId, 'decisions'))}>Open review</button>
         </div>
         {!subject ? (

@@ -21,7 +21,7 @@ const GENERIC_REASON = 'No verified reduction is available to this rule; do the 
 
 /**
  * Opt-in Automation action (§14): returns `FULL`, `CHECK` or `SKIP` from the same server resolver
- * every SUBTRACT surface uses. It re-reads current authority on every call and fails safe to an
+ * every Subtract surface uses. It re-reads current authority on every call and fails safe to an
  * unverified `FULL` (never throws to halt a rule) when anything is absent, stale, unauthorized,
  * expired, revoked, unverified or uncertain.
  */
@@ -92,6 +92,6 @@ export async function handleCheckAutomationMode(
       checkedAt: nowIso,
     };
   } catch {
-    return failSafe('SUBTRACT could not check the current instruction; do the original work.');
+    return failSafe('Subtract could not check the current instruction; do the original work.');
   }
 }

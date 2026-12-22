@@ -174,7 +174,15 @@ function SharedOwners({stepId}:{stepId:string}){
       <label>Same task<select className="select" value={target} onChange={e=>setTarget(e.target.value)}><option value="">Choose…</option>{steps.map(s=><option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
       <button className="btn" disabled={busy||!target} onClick={async()=>{const r=await run('proposeSharedLink',{stepId,withRoutineId:other,withStepId:target},'Linked for owner review.');if(r.ok)await refresh();}}>Ask both owners</button>
     </>}
-    {tasks.filter(t=>t.routineId===view.reviewId && t.ownerActorId===view.actorId).map(t=><div key={t.taskKey}>{t.label} · {t.status.toLowerCase()} {['CONFIRM','DISMISS'].map(decision=><button className="btn" key={decision} disabled={busy} onClick={async()=>{const r=await run('confirmSharedLink',{stepId:t.stepId,taskKey:t.taskKey,decision},'Decision recorded.');if(r.ok)await refresh();}}>{decision==='CONFIRM'?'Confirm same work':'Dismiss'}</button>)}</div>)}
+    {tasks.filter(t=>t.routineId===view.reviewId).map(t=>{
+      const mine = t.ownerActorId===view.actorId;
+      return (
+        <div key={t.taskKey} className="row" style={{ gap: 8, alignItems: 'center' }}>
+          <span><strong>{t.label}</strong> · <span className={`lozenge ${t.status==='CONFIRMED'?'lozenge--success':t.status==='DISMISSED'?'lozenge--danger':'lozenge--warn'}`}>{t.status.toLowerCase()}</span></span>
+          {mine ? ['CONFIRM','DISMISS'].map(decision=><button className="btn btn--sm" key={decision} disabled={busy} onClick={async()=>{const r=await run('confirmSharedLink',{stepId:t.stepId,taskKey:t.taskKey,decision},'Decision recorded.');if(r.ok)await refresh();}}>{decision==='CONFIRM'?'Confirm same work':'Dismiss'}</button>) : <span className="muted">Awaiting owner confirmation</span>}
+        </div>
+      );
+    })}
     {err && <p role="alert">{err}</p>}
   </div>;
 }

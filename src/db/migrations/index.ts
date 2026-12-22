@@ -13,7 +13,7 @@ export interface MigrationOperation {
   readonly statement: string;
 }
 
-export const REQUIRED_MIGRATION_NAME = '017_create_setup_draft';
+export const REQUIRED_MIGRATION_NAME = '019_create_adjudication_record';
 
 export const MIGRATIONS: ReadonlyArray<MigrationOperation> = [
   {
@@ -344,6 +344,46 @@ export const MIGRATIONS: ReadonlyArray<MigrationOperation> = [
         payload_json MEDIUMTEXT NOT NULL,
         updated_at VARCHAR(40) NOT NULL,
         PRIMARY KEY (installation_id, owner_actor_id, draft_id)
+      )
+    `.trim(),
+  },
+  {
+    name: '018_create_decision_record',
+    // Reopenable, immutable occurrence decision snapshots checked against live authority on read.
+    statement: `
+      CREATE TABLE IF NOT EXISTS decision_record (
+        installation_id VARCHAR(191) NOT NULL,
+        record_id VARCHAR(191) NOT NULL,
+        routine_id VARCHAR(191) NOT NULL,
+        period_key VARCHAR(64) NOT NULL,
+        config_version INT NOT NULL,
+        created_by VARCHAR(191) NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        payload_json MEDIUMTEXT NOT NULL,
+        PRIMARY KEY (installation_id, record_id),
+        INDEX idx_decision_record_routine (installation_id, routine_id, created_at)
+      )
+    `.trim(),
+  },
+  {
+    name: '019_create_adjudication_record',
+    // Insert-only correction and adjudication history tied to a specific frozen run and occurrence.
+    statement: `
+      CREATE TABLE IF NOT EXISTS adjudication_record (
+        installation_id VARCHAR(191) NOT NULL,
+        adjudication_id VARCHAR(191) NOT NULL,
+        routine_id VARCHAR(191) NOT NULL,
+        run_id VARCHAR(191) NOT NULL,
+        period_key VARCHAR(64) NOT NULL,
+        obligation_id VARCHAR(128) NOT NULL,
+        subject_id VARCHAR(191) NULL,
+        kind VARCHAR(40) NOT NULL,
+        author_id VARCHAR(191) NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        supersedes_id VARCHAR(191) NULL,
+        payload_json MEDIUMTEXT NOT NULL,
+        PRIMARY KEY (installation_id, adjudication_id),
+        INDEX idx_adjudication_run (installation_id, run_id, created_at)
       )
     `.trim(),
   },

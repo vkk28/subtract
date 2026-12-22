@@ -84,6 +84,18 @@ export async function authorityCurrent(store:TrialStore,tenant:string,config:Rou
   });
   if(digestCanonical({...config,sourceRules,version:signed.version,concerns:signed.concerns})!==digestCanonical(signed)) return false;
   if(config.concerns.some(c=>c.status==='OPEN' && (!c.scope || !trial.instructionsRevokedScopes.includes(c.scope)))) return false;
+  // Cross-routine stale authority check: if a confirmed shared step is marked failed or dismissed
+  // in another routine's active state, prevent stale reliance in this routine.
+  const allShared = (await store.listSharedTasks(tenant)).filter(r => (r.kind ?? 'SHARED') === 'SHARED');
+  const myShared = allShared.filter(r => r.routineId === config.id && r.status === 'CONFIRMED');
+  for (const mine of myShared) {
+    const peers = allShared.filter(r => r.taskKey === mine.taskKey && r.routineId !== config.id);
+    for (const peer of peers) {
+      if (peer.status === 'DISMISSED') return false;
+      const peerHead = await store.getHead(tenant, peer.routineId);
+      if (peerHead?.controlData?.failedStepIds.includes(peer.stepId)) return false;
+    }
+  }
   return eligibleRun(store,tenant,signed,trial.parallelRunId,trial.periodWindow,trial.planKey,now,engineVersion,trial.planHash);
 }
 

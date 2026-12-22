@@ -16,6 +16,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm run guard:isolation
       - run: npx playwright install --with-deps chromium
       # Credential-free gates: typecheck, lint, tests, build, manifest check, e2e.
       # Authenticated `forge lint` is not run here (needs Forge credentials): use `npm run verify:full` locally.

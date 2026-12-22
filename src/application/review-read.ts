@@ -29,12 +29,14 @@ export function projectReview(view: ReviewViewPayload, actor: Participant, detai
     view.explanation=null;
     view.counterfactual=null;
     view.validationDiagnostics=null;
+    view.resilienceByPeriod=undefined;
+    view.alternativeDiagnosticsByPeriod=undefined;
     view.questions=view.questions.filter(q=>q.ownerActorId===actor.actorId);
     view.approvalBlockReasons=[];
     view.canApprove=false;
     view.runs=blind ? view.runs.map(r=>({runId:r.runId,outcomeDate:r.outcomeDate,createdAt:r.createdAt,frozen:r.frozen,hypothetical:false,
       planKey:'Sealed study',planHash:'',predictionDigest:'',proofStatus:'',matchingListPeriods:r.matchingListPeriods,totalPeriods:r.totalPeriods,independent:r.independent})) : [];
-    for(const replay of [view.naiveReplay,view.baselineReplay,view.chosenReplay]){
+    for(const replay of [view.naiveReplay,view.baselineReplay,view.chosenReplay,view.policyReplay]){
       if(!replay) continue;
       replay.predictionDigest='';
       replay.periods=blind?[]:replay.periods.map(p=>({...p,visibleEventIds:[],replyIssues:p.replyIssues.filter(i=>actor.scopes.includes(i.scope)),missingReasons:[],dataQualityIssues:[],
@@ -52,6 +54,8 @@ export function projectReview(view: ReviewViewPayload, actor: Participant, detai
       view.responses=[];view.instructions={};view.recoveryDecision=null;
       view.config={...view.config,sourceRules:[],steps:[],routes:[],choiceGroups:[],concerns:[],confluenceBindings:[],discoveryLinks:[],participants:[actor]};
       view.chosenReplay=null;
+      view.policyReplay=null;
+      view.policyPlanByPeriod={};
       view.naiveReplay=view.baselineReplay={periods:[],planKey:'',planHash:'',predictionDigest:'',engineVersion:'',hypothetical:false,allEvidenceComplete:false,allCoverageSatisfied:false};
       const baseline=view.planResult.baselinePlan;
       view.hypotheticalPlanResult=view.planResult={...view.planResult,chosenPlan:null,bestRejectedShortcut:null,cheapestRejected:null,alternatives:[],
@@ -62,7 +66,14 @@ export function projectReview(view: ReviewViewPayload, actor: Participant, detai
   }
   if(!detail && view.config.subjects.length * view.periods.length > 200) {
     view.evidencePaged=true;
-    for(const replay of [view.naiveReplay,view.chosenReplay,view.baselineReplay]) if(replay) stripDetail(replay);
+    for(const replay of [view.naiveReplay,view.chosenReplay,view.baselineReplay,view.policyReplay]) if(replay) stripDetail(replay);
+    if(view.policyReplay) {
+      for(const p of view.policyReplay.periods) {
+        p.visibleEventIds=[];
+        p.maskedEvents=[];
+        p.coverage={...p.coverage,witnessByRequirement:{},uncoveredRequirements:[]};
+      }
+    }
   }
   return view;
 }
