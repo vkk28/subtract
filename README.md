@@ -82,7 +82,7 @@ The [browser tests](tests/e2e) include a continuous multi-session journey ([`jou
 
 ## Install on Jira
 
-**[Forge production 2.4.0](docs/BUILD_STATUS.md)** is shared by private invitation. The app display name and avatar in the Atlassian Developer Console are updated to **Subtract** and [`brand/subtract-512.png`](brand/subtract-512.png). A site administrator outside the app’s contributor list previously installed Jira alone on a new site, then connected Confluence; the production installation on `subtract-proof-2811.atlassian.net` is `Up-to-date` at major version `2` (zero scope changes; re-open with the proof-site admin account to verify the refreshed 2.4.0 UI).
+**[Forge production 2.4.0](docs/BUILD_STATUS.md)** is shared by private invitation. The app display name and avatar in the Atlassian Developer Console are updated to **Subtract** and [`brand/subtract-512.png`](brand/subtract-512.png). On the dedicated proof site (`subtract-proof-2811.atlassian.net`, major version `2`, zero scope changes), live `2.4.0` verified **Subtract** branding in the Jira sidebar, global page, and `SRV-1` **Subtract Review** issue panel, preserved existing reviews across upgrade, and loaded migrations `001`–`019` cleanly (including the append-only adjudication log).
 
 1. Ask the owner for the private installation link. Use an organization administrator with Jira installation rights. Check the [eight scopes](docs/INSTALL.md) and [data handling](docs/PRIVACY.md).
 2. Choose the dedicated site and install Jira. Connect Confluence on that site only if you want passage analysis.
