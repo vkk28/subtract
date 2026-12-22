@@ -1,4 +1,5 @@
 import { Clock, Moon, RotateCcw, Sun } from 'lucide-react';
+import { BrandMark } from './BrandMark.js';
 import type { ReviewViewPayload } from '../../../../src/application/service.js';
 import type { Destination, SurfaceKind } from '../bridge.js';
 import { formatIsoShort } from '../utils/format.js';
@@ -81,10 +82,10 @@ export function Header(p: HeaderProps) {
       ) : null}
       <header className="app-header">
         <div className="app-header__inner">
-          <button type="button" className="brand" onClick={() => p.onSelect('work')} aria-label="SUBTRACT home">
-            <img src="./subtract-logo.svg" alt="" width={32} height={32} aria-hidden="true" />
+          <button type="button" className="brand" onClick={() => p.onSelect('work')} aria-label="Subtract home">
+            <BrandMark size={30} decorative />
             <span>
-              <span className="brand__title">SUBTRACT</span>
+              <span className="brand__title">Subtract</span>
               <span className="brand__sub">{view ? view.config.title : 'What can we stop doing safely?'}</span>
             </span>
           </button>
@@ -92,7 +93,8 @@ export function Header(p: HeaderProps) {
             {p.routines.length > 1 ? (
               <>
                 <label htmlFor="routine-picker" className="sr-only">Review</label>
-                <select id="routine-picker" className="select" style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }} value={view?.reviewId ?? ''} onChange={(e) => p.onPickRoutine(e.target.value)} disabled={p.busy}>
+                <select id="routine-picker" className="select" style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }} value={view?.reviewId ?? ''} onChange={(e) => { if (e.target.value) p.onPickRoutine(e.target.value); }} disabled={p.busy}>
+                  {!view ? <option value="">Choose a review…</option> : null}
                   {p.routines.map((r) => (
                     <option key={r.reviewId} value={r.reviewId}>{r.title}</option>
                   ))}

@@ -11,6 +11,7 @@ function normalizeActionInputs(raw: unknown): unknown {
   if (typeof o.requirementIds === 'string') o.requirementIds = o.requirementIds.split(',').map(id=>id.trim()).filter(Boolean);
   if (typeof o.dates === 'string') o.dates = o.dates.split(',').map((d) => d.trim()).filter(Boolean);
   if (typeof o.cadence === 'string') o.cadence = o.cadence.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (typeof o.changeMode === 'string') o.changeMode = o.changeMode.trim().toUpperCase();
   return o;
 }
 export async function priceRequestAction(payload: unknown, context?: ForgeRawContext): Promise<unknown> {

@@ -23,6 +23,7 @@ export function WordingPanel({ bindingId: fixedBinding, defaultStart }: { bindin
   const [bindingId, setBindingId] = useState(fixedBinding ?? '');
   const [reqIds, setReqIds] = useState<Set<string>>(new Set());
   const [kind, setKind] = useState<Kind>('EVERY_OCCURRENCE');
+  const [changeMode, setChangeMode] = useState<'ADD' | 'REPLACE'>('ADD');
   const [anchor, setAnchor] = useState('');
   const [dates, setDates] = useState('');
   const [preview, setPreview] = useState<WordingPreview | null>(null);
@@ -48,7 +49,7 @@ export function WordingPanel({ bindingId: fixedBinding, defaultStart }: { bindin
     setErr(null);
     setNote(null);
     const mine = ++seq.current;
-    const res = await read<{ status: string; preview: WordingPreview | null; clarification: string | null }>('previewWording', { bindingId: bindingId || undefined, requirementIds: bindingId ? undefined : [...reqIds], to: schedule, startDate: start, count: 4 });
+    const res = await read<{ status: string; preview: WordingPreview | null; clarification: string | null }>('previewWording', { bindingId: bindingId || undefined, requirementIds: bindingId ? undefined : [...reqIds], changeMode, to: schedule, startDate: start, count: 4 });
     if (mine !== seq.current) return;
     if (!res.ok) { setErr(res.error.message); return; }
     setPreview(res.data.preview);
@@ -115,16 +116,26 @@ export function WordingPanel({ bindingId: fixedBinding, defaultStart }: { bindin
               <span>{r.label} <span className="muted">· {r.closeOnly || r.schedule?.kind === 'CLOSE_ONLY' ? 'month-end' : 'every occurrence'}</span></span>
             </label>
           ))}
-          {reqIds.size === 0 ? <p className="muted">Select at least one. SUBTRACT never selects requirements by category.</p> : null}
+          {reqIds.size === 0 ? <p className="muted">Select at least one. Subtract never selects requirements by category.</p> : null}
         </fieldset>
         <div className="grid-3 section-gap">
           <div className="field"><label htmlFor="wd-kind">If the wording said</label>
             <select id="wd-kind" className="select" value={kind} onChange={(e) => setKind(e.target.value as Kind)}>
               {(Object.keys(KIND_LABEL) as Kind[]).map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
             </select></div>
+          <div className="field"><label htmlFor="wd-mode">How it interacts with existing obligations</label>
+            <select id="wd-mode" className="select" value={changeMode} onChange={(e) => setChangeMode(e.target.value as 'ADD' | 'REPLACE')}>
+              <option value="ADD">Add request (keep existing close/weekly rules)</option>
+              <option value="REPLACE">Replace schedule on selected requirements</option>
+            </select></div>
           {kind === 'BIWEEKLY' ? <div className="field"><label htmlFor="wd-anchor">First occurrence (YYYY-MM-DD)</label><input id="wd-anchor" className="input" value={anchor} onChange={(e) => setAnchor(e.target.value)} /></div> : null}
           {kind === 'EXPLICIT_DATES' ? <div className="field"><label htmlFor="wd-dates">Dates (comma separated)</label><input id="wd-dates" className="input" value={dates} onChange={(e) => setDates(e.target.value)} /></div> : null}
         </div>
+        <p className="muted" style={{ marginTop: -4, marginBottom: 8 }}>
+          {changeMode === 'ADD'
+            ? 'ADD keeps existing commitments in force alongside the requested wording. Confirmed changes re-evaluate Jira follow-ups and require owner confirmation.'
+            : 'REPLACE swaps the schedule on the selected requirements only. Unselected obligations remain untouched; Subtract never edits Confluence or Jira automatically.'}
+        </p>
         <div className="row">
           <button type="button" className="btn btn--primary" disabled={busy || (!bindingId && reqIds.size === 0)} onClick={() => void doPreview()} data-testid="wording-preview-btn">Compare schedules</button>
           {binding && binding.status !== 'CONFIRMED' && !isSample ? <button type="button" className="btn" disabled={busy || reqIds.size === 0 || !view.actorRoles.some((r) => r === 'COORDINATOR' || r === 'RECIPIENT' || r === 'FINANCE')} onClick={() => void propose()}>Link passage to these requirements</button> : null}
@@ -176,7 +187,7 @@ export function WordingPanel({ bindingId: fixedBinding, defaultStart }: { bindin
           <ul>{preview.narrowerWording.preserves.map((p) => <li key={p}>{p}</li>)}</ul>
           <div className="row">
             <button type="button" className="btn btn--sm" onClick={async () => { try { await navigator.clipboard.writeText(draftText); setCopied(true); } catch { setCopied(false); setErr('Copy is not available here. Select the text above instead.'); } }}>Copy draft</button>
-            {copied ? <span className="muted" role="status">Copied. Editing the document is a separate human decision.</span> : <span className="muted">SUBTRACT never edits the document.</span>}
+            {copied ? <span className="muted" role="status">Copied. Editing the document is a separate human decision.</span> : <span className="muted">Subtract never edits the document.</span>}
           </div>
         </section>
       ) : null}

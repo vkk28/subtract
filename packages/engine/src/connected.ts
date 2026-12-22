@@ -91,9 +91,10 @@ export function previewWordingChange(params: {
   startDate: string;
   count?: number;
   partialDiscovery?: boolean;
+  mode?: 'ADD' | 'REPLACE';
 }): WordingPreview | { clarification: string } {
   const { config } = params;
-  const applied = applyRequestChange(config, { requirementIds: params.requirementIds, schedule: params.to, mode: 'REPLACE' });
+  const applied = applyRequestChange(config, { requirementIds: params.requirementIds, schedule: params.to, mode: params.mode ?? 'REPLACE' });
   if (applied.clarification) return { clarification: applied.clarification };
   const pricing: PriceComparison = price({ config, proposedConfig: applied.config, startDate: params.startDate, count: params.count ?? 4 });
   const rows: WordingPreviewRow[] = pricing.periods.map((p) => ({

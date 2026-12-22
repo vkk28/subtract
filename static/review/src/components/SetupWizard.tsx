@@ -192,7 +192,7 @@ function toSetup(d: Draft): RoutineSetup | null {
   };
 }
 
-export function SetupWizard({ onCreated, onCancel, hostIssueKey }: { onCreated: (reviewId: string) => void; onCancel: () => void; hostIssueKey?: string }) {
+export function SetupWizard({ onCreated, onCancel, hostIssueKey, onOpenSandbox }: { onCreated: (reviewId: string) => void; onCancel: () => void; hostIssueKey?: string; onOpenSandbox?: () => void }) {
   const { isSample } = useActions();
   const [step, setStep] = useState(0);
   const [draft, setDraft] = useState<Draft>({ ...EMPTY, entry: hostIssueKey ? 'ISSUE' : 'PROJECT', seedKeys: hostIssueKey ?? '' });
@@ -201,6 +201,7 @@ export function SetupWizard({ onCreated, onCancel, hostIssueKey }: { onCreated: 
   const [projects, setProjects] = useState<JiraProjectSummary[]>([]);
   const [fields, setFields] = useState<JiraFieldSummary[]>([]);
   const [values, setValues] = useState<{ values: Array<{ value: string; count: number }>; total: number; withoutValue: number; multiValue: number; restricted: number; complete: boolean } | null>(null);
+  const [coldStart, setColdStart] = useState<{ totalVisible: number; restrictedCount: number; complete: boolean; factsRead: Array<{ id: string; key: string; summary: string; groupValue: string }>; provisional: { baselineMinutes: number | null; smallestKnownMinutes: number | null; unknownOriginCount: number; note: string }; highestValueQuestion: { prompt: string; explanation: string } | null } | null>(null);
   const [cands, setCands] = useState<RecurringCandidate[] | null>(null);
   const [candNote, setCandNote] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
@@ -256,6 +257,19 @@ export function SetupWizard({ onCreated, onCancel, hostIssueKey }: { onCreated: 
     if (res.ok) setValues(res.data);
     else setErr(res.error.message);
   };
+  const runColdStart = async () => {
+    setErr(null);
+    const res = await callCommand<NonNullable<typeof coldStart>>('previewColdStart', {
+      mode: 'LIVE',
+      projectKeys: [draft.projectKey],
+      groupFieldId: draft.groupFieldId,
+      dateFieldId: draft.dateFieldId,
+      statusFieldId: draft.statusFieldId,
+      maxResults: 25,
+    });
+    if (res.ok) setColdStart(res.data);
+    else setErr(res.error.message);
+  };
   const findRecurring = async () => {
     setErr(null);
     const res = await callCommand<{ candidates: RecurringCandidate[]; complete: boolean; notice: string }>('suggestRoutines', { mode: 'LIVE', projectKeys: [draft.projectKey] });
@@ -282,8 +296,11 @@ export function SetupWizard({ onCreated, onCancel, hostIssueKey }: { onCreated: 
     return (
       <section className="card" aria-labelledby="setup-h">
         <h1 id="setup-h" className="card__title">Start a review</h1>
-        <p className="card__subtitle">Setup reads your Jira site and people directory, so it runs in the installed app. The sample cannot write anything. Switch to your site to start a review of a report you prepare.</p>
-        <div className="row"><button type="button" className="btn" onClick={onCancel}>Back</button></div>
+        <p className="card__subtitle">Live Jira setup runs in the installed app. In the isolated sample workspace, you can build any unfamiliar routine right now without writing to Jira.</p>
+        <div className="row">
+          {onOpenSandbox ? <button type="button" className="btn btn--indigo" onClick={onOpenSandbox}>Build a custom routine in the sandbox</button> : null}
+          <button type="button" className="btn" onClick={onCancel}>Back</button>
+        </div>
       </section>
     );
   }
@@ -381,7 +398,19 @@ export function SetupWizard({ onCreated, onCancel, hostIssueKey }: { onCreated: 
           <div className="row section-gap">
             <button type="button" className="btn btn--sm" onClick={() => void loadValues()} disabled={!draft.projectKey}>Preview field values</button>
             <button type="button" className="btn btn--sm" onClick={() => void findRecurring()} disabled={!draft.projectKey}>Find recurring work</button>
+            <button type="button" className="btn btn--indigo btn--sm" onClick={() => void runColdStart()} disabled={!draft.projectKey}>Cold-start preview (read-only)</button>
           </div>
+          {coldStart ? (
+            <div className="callout callout--info section-gap" data-testid="cold-start-preview">
+              <strong>Live cold-start preview ({coldStart.totalVisible} visible, {coldStart.restrictedCount} restricted{coldStart.complete ? '' : ', partial scan'}):</strong>
+              <div>
+                Baseline {formatMinutes(coldStart.provisional.baselineMinutes)} · Provisional smallest {formatMinutes(coldStart.provisional.smallestKnownMinutes)} · <strong>{coldStart.provisional.unknownOriginCount} origin(s) kept UNKNOWN</strong>. {coldStart.provisional.note}
+              </div>
+              {coldStart.highestValueQuestion ? (
+                <div className="muted" style={{ marginTop: 4 }}>Next question: {coldStart.highestValueQuestion.prompt} — {coldStart.highestValueQuestion.explanation}</div>
+              ) : null}
+            </div>
+          ) : null}
           {values ? (
             <div className="section-gap" data-testid="source-preview">
               <p className="muted">{values.total} case(s) read{values.complete ? '' : ' (partial scan)'}. {values.withoutValue} have no group value, {values.multiValue} match more than one group, {values.restricted} are hidden from you.</p>

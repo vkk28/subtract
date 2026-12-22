@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import YAML from 'yaml';
+import { assertSubtractIsolation } from './lib/isolation-guard.mjs';
+
+assertSubtractIsolation();
 
 const require = createRequire(import.meta.url);
 const PLACEHOLDER_ID = 'ari:cloud:ecosystem::app/00000000-0000-4000-8000-000000000000';

@@ -23,6 +23,7 @@
     "test:site": "node scripts/test-site.mjs",
     "manifest:reduced": "node scripts/generate-reduced-manifest.mjs",
     "manifest:lint": "node scripts/lint-manifest.mjs",
+    "guard:isolation": "node scripts/lib/isolation-guard.mjs",
     "deploy:dev": "node scripts/deploy-dev.mjs",
     "verify": "node scripts/verify.mjs",
     "manifest:forge-lint": "node scripts/lint-manifest.mjs --forge",

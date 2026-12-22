@@ -50,6 +50,7 @@ export const PreviewWordingInputSchema = z.object({
   sampleActorId: OpaqueIdSchema.optional(),
   bindingId: OpaqueIdSchema.optional(),
   requirementIds: z.array(OpaqueIdSchema).optional(),
+  changeMode: z.enum(['ADD', 'REPLACE']).default('REPLACE'),
   to: RequirementScheduleSchema,
   startDate: LocalDateSchema,
   count: PosIntSchema.max(12).default(4),
@@ -171,6 +172,7 @@ export const BreakEvenInputSchema = z.object({
   recurringOverheadMinutes: NonNegIntSchema.default(0),
   missedCheckProbabilityPercent: z.number().min(0).max(100).default(0),
   recoveryMinutesPerMiss: NonNegIntSchema.default(105),
+  manualPerOccurrence: z.array(NonNegIntSchema).max(52).optional(),
   /** Cadence of the comparison (the strongest manual alternative per occurrence is taken from the validation plan when present). */
   cadence: CadenceSchema.optional(),
 });
@@ -220,5 +222,71 @@ export const RecordReplacementObservationInputSchema = Envelope.extend({
 export const ListReplacementsInputSchema = z.object({
   reviewId: OpaqueIdSchema,
   mode: EnvironmentModeSchema.default('LIVE'),
+  sampleActorId: OpaqueIdSchema.optional(),
+});
+
+export const CreateDecisionRecordInputSchema = z.object({
+  commandId: OpaqueIdSchema,
+  reviewId: OpaqueIdSchema,
+  mode: EnvironmentModeSchema.default('LIVE'),
+  sampleActorId: OpaqueIdSchema.optional(),
+  periodKey: OpaqueIdSchema,
+  selectedPlanKind: z.enum(['current', 'cheapest', 'smallest']).default('smallest'),
+  summaryNote: z.string().max(1000).default(''),
+});
+
+export const GetDecisionRecordInputSchema = z.object({
+  recordId: OpaqueIdSchema,
+  reviewId: OpaqueIdSchema,
+  mode: EnvironmentModeSchema.default('LIVE'),
+  sampleActorId: OpaqueIdSchema.optional(),
+});
+
+export const ListDecisionRecordsInputSchema = z.object({
+  reviewId: OpaqueIdSchema,
+  mode: EnvironmentModeSchema.default('LIVE'),
+  sampleActorId: OpaqueIdSchema.optional(),
+});
+
+export const RecordAdjudicationInputSchema = z.object({
+  commandId: OpaqueIdSchema,
+  reviewId: OpaqueIdSchema,
+  mode: EnvironmentModeSchema.default('LIVE'),
+  sampleActorId: OpaqueIdSchema.optional(),
+  runId: OpaqueIdSchema,
+  periodKey: OpaqueIdSchema,
+  obligationId: OpaqueIdSchema,
+  subjectId: OpaqueIdSchema.optional(),
+  kind: z.enum(['CORRECTION', 'DISCREPANCY_OPEN', 'DISCREPANCY_RESOLVED', 'CONFIRM_MISS', 'CONFIRM_EXTRA']),
+  rationale: z.string().min(1).max(1000),
+  evidenceRef: z.string().max(500).default(''),
+  supersedesId: OpaqueIdSchema.optional(),
+});
+
+export const ListAdjudicationsInputSchema = z.object({
+  reviewId: OpaqueIdSchema,
+  runId: OpaqueIdSchema.optional(),
+  mode: EnvironmentModeSchema.default('LIVE'),
+  sampleActorId: OpaqueIdSchema.optional(),
+});
+
+export const PreviewColdStartInputSchema = z.object({
+  mode: z.literal('LIVE').default('LIVE'),
+  projectKeys: z.array(z.string().min(1).max(64)).min(1).max(5),
+  explicitIssueIds: z.array(OpaqueIdSchema).max(50).optional(),
+  groupFieldId: z.string().min(1).max(120).default('components'),
+  dateFieldId: z.string().min(1).max(120).default('duedate'),
+  statusFieldId: z.string().min(1).max(120).default('status'),
+  maxResults: z.number().int().min(1).max(50).default(25),
+});
+
+export const RehearseFailureInputSchema = z.object({
+  reviewId: OpaqueIdSchema,
+  mode: z.literal('SAMPLE').default('SAMPLE'),
+  scenario: z.enum(['MISSING_REPLY', 'CANNOT_VERIFY', 'SHARED_STEP_FAILED', 'OWNER_UNAVAILABLE', 'MISSED_FALLBACK_DEADLINE']),
+  scope: OpaqueIdSchema.optional(),
+  failedStepId: OpaqueIdSchema.optional(),
+  advanceMinutes: z.number().int().min(0).max(720).default(15),
+  ownerAcknowledged: z.boolean().default(false),
   sampleActorId: OpaqueIdSchema.optional(),
 });

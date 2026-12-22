@@ -320,3 +320,231 @@ export function computeBreakEven(params: {
         : `Break-even against the alternative at occurrence ${beAlt}.`,
   };
 }
+
+export interface RoleEffortShift {
+  actorId: string;
+  displayName: string;
+  role: string;
+  baselineMinutes: number;
+  proposedMinutes: number;
+  deltaMinutes: number;
+  classification: 'VANISHES' | 'MOVES' | 'RETURNS' | 'UNCHANGED';
+}
+
+export interface ReversalTrigger {
+  driver: string;
+  threshold: string;
+  currentValue: string;
+  margin: string;
+  outcomeIfCrossed: string;
+}
+
+export interface BuyerEconomics {
+  horizonOccurrences: number;
+  originalTotalMinutes: number;
+  manualTotalMinutes: number;
+  targetedRecurringTotalMinutes: number;
+  oneTimeTotalMinutes: number;
+  recurringExtraTotalMinutes: number;
+  sharedDeductionMinutes: number;
+  targetedAllInTotalMinutes: number;
+  netVsManualMinutes: number;
+  netVsOriginalMinutes: number;
+  winner: 'TARGETED' | 'MANUAL' | 'ORIGINAL';
+  recommendationText: string;
+  exactThresholds: {
+    maxAdditionalOneTimeMinutes: number;
+    maxAdditionalOverheadPerOccurrence: number;
+    maxMissProbabilityPercent: number | null;
+  };
+  reversalTriggers: ReversalTrigger[];
+  roleShifts: RoleEffortShift[];
+  basisNotice: string;
+}
+
+/**
+ * Computes buyer-facing economics with role-level effort shifts, closed-form break-even
+ * thresholds, one-time vs recurring separation, and exact reversal triggers.
+ * Recommends manual or original work whenever it wins; missed hard obligations always precede savings.
+ */
+export function computeBuyerEconomics(params: {
+  originalPerOccurrence: number[];
+  manualPerOccurrence: number[];
+  targetedPerOccurrence: number[];
+  oneTimeSetupMinutes: number;
+  oneTimeValidationMinutes: number;
+  correctionMinutes?: number;
+  recurringOverheadMinutes: number;
+  maintenanceMinutesPerOccurrence?: number;
+  waitingMinutesPerOccurrence?: number;
+  missedCheckProbability: number;
+  recoveryMinutesPerMiss: number;
+  sharedDeductionMinutes?: number;
+  hasMissedHardObligation?: boolean;
+  roleShifts?: RoleEffortShift[];
+}): BuyerEconomics {
+  const n = Math.max(1, params.targetedPerOccurrence.length);
+  const sum = (arr: number[]) => arr.reduce((a, b) => a + b, 0);
+  const origTotal = sum(params.originalPerOccurrence);
+  const manualTotal = sum(params.manualPerOccurrence);
+  const targetedRecurring = sum(params.targetedPerOccurrence);
+  const oneTime = params.oneTimeSetupMinutes + params.oneTimeValidationMinutes + (params.correctionMinutes ?? 0);
+  const p = Math.min(1, Math.max(0, params.missedCheckProbability));
+  const extraPerOcc =
+    params.recurringOverheadMinutes +
+    (params.maintenanceMinutesPerOccurrence ?? 0) +
+    (params.waitingMinutesPerOccurrence ?? 0) +
+    p * params.recoveryMinutesPerMiss;
+  const recurringExtra = Math.round(n * extraPerOcc);
+  const sharedDeduction = Math.max(0, params.sharedDeductionMinutes ?? 0);
+  const allIn = Math.max(0, targetedRecurring + oneTime + recurringExtra - sharedDeduction);
+  const netVsManual = manualTotal - allIn;
+  const netVsOriginal = origTotal - allIn;
+
+  const winner: BuyerEconomics['winner'] = params.hasMissedHardObligation
+    ? 'ORIGINAL'
+    : allIn <= manualTotal && allIn <= origTotal
+      ? 'TARGETED'
+      : manualTotal <= origTotal
+        ? 'MANUAL'
+        : 'ORIGINAL';
+
+  const maxAdditionalOneTime = manualTotal - allIn;
+  const maxAdditionalOverheadPerOcc = Math.round((manualTotal - allIn) / n);
+  const maxMissProb =
+    params.recoveryMinutesPerMiss > 0
+      ? Math.round(Math.max(0, ((manualTotal - (targetedRecurring + oneTime + n * (params.recurringOverheadMinutes + (params.maintenanceMinutesPerOccurrence ?? 0) + (params.waitingMinutesPerOccurrence ?? 0)) - sharedDeduction)) / (n * params.recoveryMinutesPerMiss)) * 100) * 10) / 10
+      : null;
+
+  const triggers: ReversalTrigger[] = [];
+  if (winner === 'TARGETED') {
+    triggers.push({
+      driver: 'Additional one-time setup or validation',
+      threshold: `${oneTime + maxAdditionalOneTime} min total`,
+      currentValue: `${oneTime} min`,
+      margin: `${maxAdditionalOneTime} min`,
+      outcomeIfCrossed: 'Manual alternative ties or beats the targeted plan.',
+    });
+    triggers.push({
+      driver: 'Recurring coordination / oversight overhead',
+      threshold: `${Math.round(params.recurringOverheadMinutes + maxAdditionalOverheadPerOcc)} min per occurrence`,
+      currentValue: `${params.recurringOverheadMinutes} min`,
+      margin: `${maxAdditionalOverheadPerOcc} min/occ`,
+      outcomeIfCrossed: 'Manual alternative costs less over this horizon.',
+    });
+    if (maxMissProb !== null && maxMissProb <= 100) {
+      triggers.push({
+        driver: 'Chance a check reply is missed',
+        threshold: `${maxMissProb}%`,
+        currentValue: `${Math.round(p * 100)}%`,
+        margin: `${Math.max(0, Math.round((maxMissProb - p * 100) * 10) / 10)} pp`,
+        outcomeIfCrossed: 'Expected recovery work pushes cost above the manual alternative.',
+      });
+    }
+  } else if (winner === 'MANUAL') {
+    triggers.push({
+      driver: 'Lower one-time or recurring overhead',
+      threshold: `Save ${Math.abs(netVsManual)} min across ${n} occurrences`,
+      currentValue: `${allIn} min all-in vs ${manualTotal} min manual`,
+      margin: `-${Math.abs(netVsManual)} min`,
+      outcomeIfCrossed: 'Targeted plan pulls ahead of the manual alternative.',
+    });
+  }
+
+  const recommendationText = params.hasMissedHardObligation
+    ? 'Keep the original process: a hard obligation was missed, which overrides any effort saving.'
+    : winner === 'TARGETED'
+      ? `Targeted plan leads the manual alternative by ${netVsManual} min (and today’s work by ${netVsOriginal} min) over ${n} occurrences — modeled forecast only.`
+      : winner === 'MANUAL'
+        ? `Manual redesign wins by ${Math.abs(netVsManual)} min over ${n} occurrences. Keep the simpler manual process unless overhead drops.`
+        : `Original process wins or ties once overhead is included. Do not adopt a reduction that makes the team worse off.`;
+
+  return {
+    horizonOccurrences: n,
+    originalTotalMinutes: origTotal,
+    manualTotalMinutes: manualTotal,
+    targetedRecurringTotalMinutes: targetedRecurring,
+    oneTimeTotalMinutes: oneTime,
+    recurringExtraTotalMinutes: recurringExtra,
+    sharedDeductionMinutes: sharedDeduction,
+    targetedAllInTotalMinutes: allIn,
+    netVsManualMinutes: netVsManual,
+    netVsOriginalMinutes: netVsOriginal,
+    winner,
+    recommendationText,
+    exactThresholds: {
+      maxAdditionalOneTimeMinutes: maxAdditionalOneTime,
+      maxAdditionalOverheadPerOccurrence: maxAdditionalOverheadPerOcc,
+      maxMissProbabilityPercent: maxMissProb,
+    },
+    reversalTriggers: triggers,
+    roleShifts: params.roleShifts ?? [],
+    basisNotice: 'Modeled forecast built from editable assumptions. Zero simulated figures represent customer traction.',
+  };
+}
+
+export interface RobustnessResult {
+  seed: number;
+  iterations: number;
+  targetedWinShare: number;
+  manualWinShare: number;
+  netVsManualP10: number;
+  netVsManualP50: number;
+  netVsManualP90: number;
+  distribution: string;
+  limits: string;
+}
+
+/**
+ * Reproducible seeded Monte Carlo sensitivity sweep over bounded setup, overhead, and miss-rate
+ * assumptions. Uses a deterministic Mulberry32 PRNG — never implies real customer outcome rates.
+ */
+export function computeScenarioRobustness(params: {
+  manualTotalMinutes: number;
+  targetedRecurringTotalMinutes: number;
+  horizonOccurrences: number;
+  oneTimeBaseMinutes: number;
+  overheadBasePerOcc: number;
+  recoveryMinutesPerMiss: number;
+  seed?: number;
+  iterations?: number;
+}): RobustnessResult {
+  const seed = params.seed ?? 20261204;
+  const iterations = Math.min(2000, Math.max(50, params.iterations ?? 400));
+  let s = seed >>> 0;
+  const next = () => {
+    s += 0x6d2b79f5;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const nets: number[] = [];
+  let targetedWins = 0;
+  for (let i = 0; i < iterations; i++) {
+    const setupJitter = params.oneTimeBaseMinutes * (0.5 + next()) + next() * 60;
+    const overheadJitter = params.overheadBasePerOcc + next() * 15;
+    const missProb = next() * 0.25;
+    const total =
+      params.targetedRecurringTotalMinutes +
+      setupJitter +
+      params.horizonOccurrences * (overheadJitter + missProb * params.recoveryMinutesPerMiss);
+    const net = Math.round(params.manualTotalMinutes - total);
+    nets.push(net);
+    if (net >= 0) targetedWins++;
+  }
+  nets.sort((a, b) => a - b);
+  const pick = (q: number) => nets[Math.min(nets.length - 1, Math.floor(q * nets.length))] ?? 0;
+  return {
+    seed,
+    iterations,
+    targetedWinShare: Math.round((targetedWins / iterations) * 1000) / 10,
+    manualWinShare: Math.round(((iterations - targetedWins) / iterations) * 1000) / 10,
+    netVsManualP10: pick(0.1),
+    netVsManualP50: pick(0.5),
+    netVsManualP90: pick(0.9),
+    distribution:
+      'Uniform bounded stress test: extra setup 0–60 min (+50–150% of entered setup), recurring overhead +0–15 min/occ, missed-reply rate 0–25%.',
+    limits:
+      'Generated sensitivity scenarios only — not observed team data, empirical probabilities, or customer traction.',
+  };
+}

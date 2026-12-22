@@ -186,7 +186,7 @@ export function TrialsPanel() {
       {(state === 'EVALUATING' || state === 'REVIEWING_OUTCOME' || state === 'ACTIVE' || state === 'EXPIRED' || state === 'RECOVERING') && trial && hasFollowUps && (isCoord || view.actorRoles.includes('RECIPIENT')) ? (
         <section className="card" aria-labelledby="fu-h">
           <h3 id="fu-h" className="card__title">Customer follow-ups</h3>
-          <p className="muted">Create follow-up work for cases that needed action. SUBTRACT never contacts customers: the assignee confirms contact themselves.</p>
+          <p className="muted">Create follow-up work for cases that needed action. Subtract never contacts customers: the assignee confirms contact themselves.</p>
           <div className="grid-2">
             <div className="field"><label htmlFor="fu-ob">Action</label>
               <select id="fu-ob" className="select" value={fuObligation} onChange={(e) => {setFuSubjects(new Set());setFuObligation(e.target.value);}}>

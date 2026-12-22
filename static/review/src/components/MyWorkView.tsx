@@ -11,6 +11,7 @@ interface MyWorkViewProps {
   openReview: (reviewId: string, destination: 'decisions' | 'trials' | 'work', scope?: string) => void;
   onRefresh: () => void;
   onStartReview: () => void;
+  onOpenSandbox?: () => void;
   hasReviews: boolean;
 }
 
@@ -27,7 +28,7 @@ const KIND_LABEL: Record<WorkItem['kind'], string> = {
   RESUME: 'Resume',
 };
 
-export function MyWorkView({ items, loading, error, openReview, onRefresh, onStartReview, hasReviews }: MyWorkViewProps) {
+export function MyWorkView({ items, loading, error, openReview, onRefresh, onStartReview, onOpenSandbox, hasReviews }: MyWorkViewProps) {
   const { view } = useActions();
   const [answering, setAnswering] = useState<string | null>(null);
   return (
@@ -40,6 +41,9 @@ export function MyWorkView({ items, loading, error, openReview, onRefresh, onSta
           </div>
           <div className="row">
             <button type="button" className="btn btn--sm" onClick={onRefresh} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
+            {onOpenSandbox ? (
+              <button type="button" className="btn btn--indigo btn--sm" onClick={onOpenSandbox} data-testid="build-sandbox-btn">Build your own routine</button>
+            ) : null}
             <button type="button" className="btn btn--primary btn--sm" onClick={onStartReview} data-testid="start-review-btn">Start a review</button>
           </div>
         </div>

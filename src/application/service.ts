@@ -64,20 +64,26 @@ import {
 } from '@subtract/contracts';
 import {
   addDaysLocal,
+  analyzeAlternatives,
+  analyzeResilience,
+  applyRequestChange,
   buildPeriodWindow,
+  buildRoutineFromSetup,
+  buildSandboxBundle,
   choose,
   compile,
   constructCounterfactual,
   evaluateCandidate,
   explain,
+  localDateInZone,
   price,
   prioritizeQuestions,
   recovery,
   replay,
   replayPolicy,
-  applyRequestChange,
-  buildRoutineFromSetup,
+  resolveOccurrenceDate,
   score,
+  type AlternativeDiagnostic,
   type CandidatePlan,
   type ComparisonResult,
   type CompileOptions,
@@ -89,7 +95,19 @@ import {
   type QuestionPriority,
   type RecoveryDecision,
   type ReplayResult,
+  type ResilienceAnalysis,
 } from '@subtract/engine';
+import {
+  CreateDecisionRecordInputSchema,
+  CustomSandboxRoutineSchema,
+  GetDecisionRecordInputSchema,
+  ListAdjudicationsInputSchema,
+  ListDecisionRecordsInputSchema,
+  PreviewColdStartInputSchema,
+  RecordAdjudicationInputSchema,
+  RehearseFailureInputSchema,
+} from '@subtract/contracts';
+import type { AdjudicationRecordRow, DecisionRecordRow } from './ports';
 import {
   buildRequiredSignatures,
   buildVisibility,
@@ -223,6 +241,10 @@ export interface ReviewViewPayload {
   baselineReplay: ReplayResult;
   naiveReplay: ReplayResult;
   chosenReplay: ReplayResult | null;
+  policyReplay?: ReplayResult | null;
+  policyPlanByPeriod?: Record<string, { planKey: string; recurringMinutes: number; modeByScope: Record<string, 'FULL' | 'CHECK' | 'SKIP'>; deliveryOptionId?: string; isClose: boolean; feasible: boolean }>;
+  resilienceByPeriod?: Record<string, ResilienceAnalysis>;
+  alternativeDiagnosticsByPeriod?: Record<string, AlternativeDiagnostic[]>;
   naiveComparison: ComparisonResult | null;
   chosenComparison: ComparisonResult | null;
   hypotheticalComparison: ComparisonResult | null;
@@ -427,8 +449,12 @@ function hasEffectiveOverrides(ov?: WhatIfOverride): boolean {
     Object.keys(ov.requirementActive).length > 0 ||
     Object.keys(ov.requirementCadence).length > 0 ||
     Object.keys(ov.forcedChoices).length > 0 ||
-    Object.keys(ov.routeConfirmed).length > 0 ||
+    ov.routeConfirmed && Object.keys(ov.routeConfirmed).length > 0 ||
     (ov.requestChanges?.length ?? 0) > 0 ||
+    (ov.eventOverrides?.length ?? 0) > 0 ||
+    (ov.addedEvents?.length ?? 0) > 0 ||
+    (ov.unavailableActors?.length ?? 0) > 0 ||
+    (ov.forceCloseDates?.length ?? 0) > 0 ||
     typeof ov.forceClose === 'boolean'
   );
 }
@@ -857,14 +883,29 @@ export class SubtractService {
     const participant = requireParticipant(config, actorId);
     const visibility = buildVisibility(config, participant);
 
-    const effectiveConfig = applyCadenceOverrides(config, overrides);
+    const effectiveConfigBase = applyCadenceOverrides(config, overrides);
+    const unavailableSet = new Set(overrides?.unavailableActors ?? []);
+    const effectiveConfig: RoutineConfig =
+      unavailableSet.size > 0
+        ? {
+            ...effectiveConfigBase,
+            participants: effectiveConfigBase.participants.map((p) =>
+              unavailableSet.has(p.actorId) ? { ...p, available: false } : p,
+            ),
+          }
+        : effectiveConfigBase;
     const allSnapshots = await store.listSnapshots(tenantKey, config.id);
     const snapshot = allSnapshots.find((x) => x.completeness === 'COMPLETE') ?? allSnapshots[0] ?? null;
     const latestAttempt = allSnapshots[0] ?? null;
-    const periods: PeriodWindow[] =
+    const forceCloseSet = new Set(overrides?.forceCloseDates ?? []);
+    const rawPeriods: PeriodWindow[] =
       snapshot && snapshot.periods.length > 0
         ? snapshot.periods
         : [upcoming(config,nowIso)];
+    const periods: PeriodWindow[] =
+      forceCloseSet.size > 0
+        ? rawPeriods.map((p) => (forceCloseSet.has(p.localDate) ? { ...p, isClose: true } : p))
+        : rawPeriods;
     const latestPeriod = periods[periods.length - 1]!;
     const ordinaryPeriod = periods.find((p) => !p.isClose) ?? latestPeriod;
     const compileOpts = overridesToCompileOptions(overrides);
@@ -899,7 +940,21 @@ export class SubtractService {
       complete: false,
       missingReasons: ['No baseline snapshot captured yet.'],
     };
-    const events: EventRecord[] = snapshot?.events ?? [];
+    const rawEvents: EventRecord[] = snapshot?.events ?? [];
+    const evOverrideMap = new Map((overrides?.eventOverrides ?? []).map((eo) => [eo.eventId, eo]));
+    const events: EventRecord[] = [
+      ...rawEvents.flatMap((ev) => {
+        const eo = evOverrideMap.get(ev.id);
+        if (!eo) return [ev];
+        if (eo.removed) return [];
+        return [{
+          ...ev,
+          newValue: eo.newValue !== undefined ? eo.newValue : ev.newValue,
+          observableAt: eo.observableAt ?? ev.observableAt,
+        }];
+      }),
+      ...(overrides?.addedEvents ?? []),
+    ];
     let responses: TargetedResponse[] = await store.listResponses(tenantKey, config.id);
     if (responses.length === 0 && snapshot?.responses.length) {
       responses = snapshot.responses;
@@ -961,6 +1016,10 @@ export class SubtractService {
     // Validation diagnostics (R05): the fixed ordinary method under ordinary rules and under close
     // rules are distinct diagnostics; the actual per-date policy is validated separately.
     let validationDiagnostics: ValidationDiagnostics | null = null;
+    let policyReplayOut: ReplayResult | null = null;
+    let policyPlanByPeriodOut: Record<string, { planKey: string; recurringMinutes: number; modeByScope: Record<string, 'FULL' | 'CHECK' | 'SKIP'>; deliveryOptionId?: string; isClose: boolean; feasible: boolean }> = {};
+    let resilienceByPeriod: Record<string, ResilienceAnalysis> | undefined;
+    let alternativeDiagnosticsByPeriod: Record<string, AlternativeDiagnostic[]> | undefined;
     if (planResult.chosenPlan) {
       const fixedClose = replay(planResult.chosenPlan, model, baseline, events, responses, periods, {
         periodSpecs: snapshot?.periodSpecs,
@@ -975,6 +1034,43 @@ export class SubtractService {
         periodSpecs: snapshot?.periodSpecs,
         compileOptions: { ...compileOpts, isClose: undefined },
       });
+      if (policy) {
+        policyReplayOut = policy.replay;
+        policyPlanByPeriodOut = Object.fromEntries(
+          Object.entries(policy.planByPeriod).map(([k, p]) => [
+            k,
+            {
+              planKey: p.planKey,
+              recurringMinutes: p.recurringMinutes,
+              modeByScope: p.modeByScope,
+              deliveryOptionId: p.deliveryOptionId,
+              isClose: periods.find((per) => per.key === k)?.isClose ?? false,
+              feasible: p.feasible,
+            },
+          ]),
+        );
+      }
+      // Keep base payload compact on large populations (A10 budget) — compute resilience for ordinary & close representative periods.
+      if (effectiveConfig.subjects.length * periods.length <= 250) {
+        resilienceByPeriod = {};
+        alternativeDiagnosticsByPeriod = {};
+        const repOrdinary = [...periods].reverse().find((p) => !p.isClose) ?? latestPeriod;
+        const repClose = [...periods].reverse().find((p) => p.isClose);
+        for (const rep of [repOrdinary, ...(repClose && repClose.key !== repOrdinary.key ? [repClose] : [])]) {
+          const rc = compile(effectiveConfig, rep, { ...compileOpts, isClose: rep.isClose });
+          if (!rc.ok) continue;
+          const rPlan = choose(rc.model, { maxAlternatives: 6 });
+          resilienceByPeriod[rep.key] = analyzeResilience({ config: effectiveConfig, model: rc.model, planResult: rPlan, period: rep, nowIso });
+          alternativeDiagnosticsByPeriod[rep.key] = analyzeAlternatives({ config: effectiveConfig, model: rc.model, planResult: rPlan });
+        }
+        // Mirror representative diagnostics onto matching ordinary/close period keys without re-solving.
+        for (const per of periods) {
+          if (resilienceByPeriod[per.key]) continue;
+          const src = per.isClose && repClose ? repClose.key : repOrdinary.key;
+          if (resilienceByPeriod[src]) resilienceByPeriod[per.key] = { ...resilienceByPeriod[src]!, periodKey: per.key, localDate: per.localDate, isClose: per.isClose };
+          if (alternativeDiagnosticsByPeriod[src]) alternativeDiagnosticsByPeriod[per.key] = alternativeDiagnosticsByPeriod[src]!;
+        }
+      }
       validationDiagnostics = {
         fixedMethodPlanKey: planResult.chosenPlan.planKey,
         fixedMethodMinutes: planResult.chosenPlan.recurringMinutes,
@@ -1110,6 +1206,10 @@ export class SubtractService {
       baselineReplay,
       naiveReplay,
       chosenReplay,
+      policyReplay: policyReplayOut,
+      policyPlanByPeriod: policyPlanByPeriodOut,
+      resilienceByPeriod,
+      alternativeDiagnosticsByPeriod,
       naiveComparison,
       chosenComparison,
       hypotheticalComparison,
@@ -1536,21 +1636,67 @@ export class SubtractService {
     });
   }
 
-  async evidencePage(ctx:TrustedContext, raw:unknown) {
-    return this.wrap(ctx,'LIVE',async cid=>{
-      const input=raw as {reviewId:string;periodKey:string;revision:number;offset:number;digest:string};
-      const actorId=resolveEffectiveActor(ctx,'LIVE');
-      const loaded=await this.loadRoutine(ctx,'LIVE',input.reviewId,actorId);
-      const view=await this.assembleReviewView({ctx,...loaded,actorId,detail:true});
-      if(view.actorRoles.includes('EVALUATOR') || view.revision!==input.revision || input.digest!==view.baselineReplay.predictionDigest || !Number.isSafeInteger(input.offset) || input.offset<0)
-        throw new AppError('STALE_REVISION','Open the current review first.',{retryable:true});
-      const cases=view.config.subjects.slice(input.offset,input.offset+100);
-      const rows=cases.map(s=>({id:s.id,label:s.label,plans:[view.baselineReplay,view.naiveReplay,view.chosenReplay].map(r=>{
-        const period=r?.periods.find(p=>p.periodKey===input.periodKey);
-        return {state:period?.finalState[s.id],traces:period?.traces.filter(t=>t.subjectId===s.id)};
-      })}));
-      const next=input.offset+rows.length;
-      return {data:{rows,next:next<view.config.subjects.length?next:null},meta:this.buildMeta(view,cid)};
+  async evidencePage(ctx: TrustedContext, raw: unknown) {
+    const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'SAMPLE' ? 'SAMPLE' : 'LIVE';
+    return this.wrap(ctx, preMode, async (cid) => {
+      const input = raw as { reviewId: string; mode?: EnvironmentMode; periodKey: string; revision: number; offset: number; digest: string; sampleActorId?: string };
+      const mode: EnvironmentMode = input.mode === 'SAMPLE' ? 'SAMPLE' : 'LIVE';
+      assertContextMatchesMode(ctx, mode);
+      const actorId = resolveEffectiveActor(ctx, mode, input.sampleActorId);
+      const loaded = await this.loadRoutine(ctx, mode, input.reviewId, actorId);
+      const participant = requireParticipant(loaded.config, actorId);
+      if (mode === 'LIVE' && hasRole(participant, 'EVALUATOR')) {
+        throw new AppError('ACCESS_REQUIRED', 'Predictions stay hidden until your independent reference is sealed.', { retryable: false });
+      }
+      const view = await this.assembleReviewView({ ctx, ...loaded, actorId, detail: true });
+      if (
+        view.revision !== input.revision ||
+        input.digest !== view.baselineReplay.predictionDigest ||
+        !Number.isSafeInteger(input.offset) ||
+        input.offset < 0
+      ) {
+        throw new AppError('STALE_REVISION', 'Open the current review first.', { retryable: true });
+      }
+      const allowedScopes = hasRole(participant, 'COORDINATOR', 'RECIPIENT', 'FINANCE', 'BACKUP')
+        ? null
+        : new Set(participant.scopes);
+      const visibleSubjects = allowedScopes
+        ? view.config.subjects.filter((s) => allowedScopes.has(s.scope))
+        : view.config.subjects;
+      const cases = visibleSubjects.slice(input.offset, input.offset + 100);
+      const rows = cases.map((s) => ({
+        id: s.id,
+        key: s.key,
+        label: s.label,
+        scope: s.scope,
+        scopeLabel: view.config.scopes.find((sc) => sc.id === s.scope)?.label ?? s.scope,
+        plans: [view.baselineReplay, view.naiveReplay, view.policyReplay ?? view.chosenReplay].map((r) => {
+          const period = r?.periods.find((p) => p.periodKey === input.periodKey);
+          const fields = period?.finalState[s.id]?.fields ?? {};
+          const formattedFields = Object.entries(fields).map(([name, cell]) => ({
+            field: name,
+            value: cell.known ? (cell.value ?? 'Unset') : 'Unknown',
+            wasMasked: cell.wasMasked,
+          }));
+          return {
+            state: period?.finalState[s.id],
+            formattedFields,
+            traces: (period?.traces ?? [])
+              .filter((t) => t.subjectId === s.id)
+              .map((t) => ({
+                obligationId: t.obligationId,
+                source: t.source,
+                summary: t.summary,
+                eventCount: t.eventIds.length,
+              })),
+          };
+        }),
+      }));
+      const next = input.offset + rows.length;
+      return {
+        data: { rows, total: visibleSubjects.length, next: next < visibleSubjects.length ? next : null },
+        meta: this.buildMeta(view, cid),
+      };
     });
   }
 
@@ -2270,7 +2416,7 @@ export class SubtractService {
 
       if (input.mode === 'SAMPLE') {
         return {
-          data: { links: config.discoveryLinks, partial: false, warnings: [], graphAvailable: ctx.capabilities.graphEnabled },
+          data: { links: config.discoveryLinks, partial: false, warnings: [], graphAvailable: ctx.capabilities.graphEnabled, hasMore: false, nextCursor: null },
           meta: { revision: head.revision, mode: 'SAMPLE', evidenceStatus: 'COMPLETE', nextActions: ['confirmUse'], correlationId, now: nowIso, schemaReady: true },
         };
       }
@@ -2282,6 +2428,8 @@ export class SubtractService {
             partial: true,
             warnings: ['Teamwork Graph is disabled or unavailable on this build. Enter linked checklists and downstream uses manually.'],
             graphAvailable: false,
+            hasMore: false,
+            nextCursor: null,
           },
           meta: { revision: head.revision, mode: 'LIVE', evidenceStatus: 'PARTIAL_ACCESS', nextActions: ['confirmUse'], correlationId, now: nowIso, schemaReady: true },
         };
@@ -2291,40 +2439,61 @@ export class SubtractService {
       const existingAris = new Set(discovered.map((l) => `${l.fromAri}|${l.toAri}`));
       const warnings: string[] = [];
       let partial = false;
+      let nextCursor: string | null = null;
+      let hasMore = false;
 
       if (input.briefPageId) {
-        const linked = await this.deps.graphDiscovery.findLinkedConfluencePages({
-          actorId,
-          cloudId: ctx.cloudId,
-          pageId: input.briefPageId,
-          cursor: input.cursor ?? null,
-          limit: 25,
-        });
-        if (linked.partial) partial = true;
-        warnings.push(...linked.warnings);
-        for (const link of linked.links) {
-          const key = `${link.fromAri}|${link.toAri}`;
-          if (existingAris.has(key)) continue;
-          existingAris.add(key);
-          const linkedPageId = link.toAri.split('/').pop();
-          if (linkedPageId && !link.ownerActorId) {
-            try {
-              const owners = await this.deps.graphDiscovery.findConfluencePageOwners({
-                actorId,
-                cloudId: ctx.cloudId,
-                pageId: linkedPageId,
-              });
-              if (owners[0]) {
-                link.ownerActorId = owners[0].actorId;
-                link.ownerDisplayName = owners[0].displayName;
+        let cursor: string | null = input.cursor ?? null;
+        const seenCursors = new Set<string>(cursor ? [cursor] : []);
+        const maxGraphPages = 4;
+        for (let pageIdx = 0; pageIdx < maxGraphPages; pageIdx++) {
+          const linked = await this.deps.graphDiscovery.findLinkedConfluencePages({
+            actorId,
+            cloudId: ctx.cloudId,
+            pageId: input.briefPageId,
+            cursor,
+            limit: 25,
+          });
+          if (linked.partial) partial = true;
+          warnings.push(...linked.warnings);
+          for (const link of linked.links) {
+            const key = `${link.fromAri}|${link.toAri}`;
+            if (existingAris.has(key)) continue;
+            existingAris.add(key);
+            const linkedPageId = link.toAri.split('/').pop();
+            if (linkedPageId && !link.ownerActorId) {
+              try {
+                const owners = await this.deps.graphDiscovery.findConfluencePageOwners({
+                  actorId,
+                  cloudId: ctx.cloudId,
+                  pageId: linkedPageId,
+                });
+                if (owners[0]) {
+                  link.ownerActorId = owners[0].actorId;
+                  link.ownerDisplayName = owners[0].displayName;
+                }
+              } catch {
+                warnings.push('Could not resolve owner for one discovered linked page.');
+                partial = true;
               }
-            } catch {
-              warnings.push('Could not resolve owner for one discovered linked page.');
-              partial = true;
             }
+            // Always tag suggested links as SUGGESTED — never auto-bind until owner confirms!
+            discovered.push({ ...link, status: 'SUGGESTED' });
           }
-          // Always tag suggested links as SUGGESTED — never auto-bind until owner confirms!
-          discovered.push({ ...link, status: 'SUGGESTED' });
+          if (!linked.hasNextPage || !linked.endCursor) break;
+          if (seenCursors.has(linked.endCursor)) {
+            warnings.push('Repeated Teamwork Graph cursor detected; stopped pagination.');
+            partial = true;
+            break;
+          }
+          seenCursors.add(linked.endCursor);
+          cursor = linked.endCursor;
+          if (pageIdx === maxGraphPages - 1) {
+            nextCursor = linked.endCursor;
+            hasMore = true;
+            warnings.push('Discovery stopped at page limit (4 pages); more related work may exist.');
+            partial = true;
+          }
         }
       }
 
@@ -2360,7 +2529,7 @@ export class SubtractService {
       }
 
       return {
-        data: { links: discovered, partial, warnings, graphAvailable: true },
+        data: { links: discovered, partial, warnings, graphAvailable: true, hasMore, nextCursor },
         meta: {
           revision: publishedRevision,
           mode: 'LIVE',
@@ -4629,5 +4798,503 @@ export class SubtractService {
       ? { ...this.deps, clock: this.resolveClock(ctx, 'SAMPLE') }
       : this.deps;
     return handleCheckAutomationMode(depsWithClock, scopedCtx, raw, { allowSample: isSample });
+  }
+
+  /** Creates a reopenable, immutable occurrence decision record (permission-checked on every read). */
+  async createDecisionRecord(ctx: TrustedContext, raw: unknown) {
+    const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'LIVE' ? 'LIVE' : 'SAMPLE';
+    return this.wrap(ctx, preMode, async (correlationId) => {
+      const input = this.parseOrThrow(CreateDecisionRecordInputSchema, raw);
+      const actorId = resolveEffectiveActor(ctx, input.mode, input.sampleActorId);
+      const loaded = await this.loadRoutine(ctx, input.mode, input.reviewId, actorId);
+      const participant = requireParticipant(loaded.config, actorId);
+      if (input.mode === 'LIVE' && hasRole(participant, 'EVALUATOR')) {
+        throw new AppError('ACCESS_REQUIRED', 'Evaluators cannot snapshot predictions before sealing.', { retryable: false });
+      }
+      const view = await this.assembleReviewView({ ctx, ...loaded, actorId });
+      const period = view.periods.find((p) => p.key === input.periodKey || p.localDate === input.periodKey) ?? view.periods.at(-1);
+      if (!period) throw new AppError('NOT_FOUND', 'Occurrence not found in this review.', { retryable: false });
+      const policyPlan = view.policyPlanByPeriod?.[period.key];
+      const chosenPlan =
+        input.selectedPlanKind === 'current'
+          ? view.planResult.baselinePlan
+          : input.selectedPlanKind === 'cheapest'
+            ? (view.planResult.bestRejectedShortcut ?? view.planResult.baselinePlan)
+            : policyPlan ?? view.planResult.chosenPlan ?? view.planResult.baselinePlan;
+      const rec = view.resilienceByPeriod?.[period.key] ?? null;
+      const inForce = Object.values(view.instructions);
+      const authorizedCount = inForce.filter((i) => i.verified && i.code === 'IN_FORCE').length;
+      const recordId = makeOpaqueId('dec');
+      const record: DecisionRecordRow = {
+        recordId,
+        routineId: loaded.config.id,
+        periodKey: period.key,
+        configVersion: loaded.config.version,
+        createdBy: actorId,
+        createdAt: loaded.nowIso,
+        payload: {
+          title: loaded.config.title,
+          occurrenceDate: period.localDate,
+          isClose: period.isClose,
+          zone: loaded.config.zone,
+          selectedPlanKind: input.selectedPlanKind,
+          planKey: chosenPlan.planKey,
+          planMinutes: chosenPlan.recurringMinutes,
+          baselineMinutes: view.planResult.baselinePlan.recurringMinutes,
+          modeByScope: chosenPlan.modeByScope,
+          planHash: 'planHash' in chosenPlan ? chosenPlan.planHash : loaded.head.planHash,
+          routinePlanHash: loaded.head.planHash,
+          summaryNote: input.summaryNote,
+          evidenceStatus: view.latestSnapshotCompleteness,
+          unknownAssumptions: view.planResult.unconfirmedAssumptions,
+          openQuestionsCount: view.questions.length,
+          topQuestion: view.questions[0]?.prompt ?? null,
+          resilience: rec
+            ? {
+                fragile: rec.fragile,
+                fallbackTooLate: rec.fallbackTooLate,
+                resilienceNote: rec.resilienceNote,
+                cheapestResilientMinutes: rec.cheapestResilientMinutes,
+                checkGateAt: rec.recoveryTiming.checkGateAt,
+                latestFallbackStart: rec.recoveryTiming.latestFallbackStart,
+                backupOwnerName: rec.recoveryTiming.backupOwnerName,
+              }
+            : null,
+          owners: loaded.config.scopes.map((s) => ({
+            scope: s.id,
+            label: s.label,
+            ownerName: loaded.config.participants.find((p) => p.actorId === s.ownerId)?.displayName ?? 'Unassigned',
+          })),
+          authorityAtSnapshot: {
+            state: view.state,
+            authorizedGroupCount: authorizedCount,
+            cycleKey: view.trial?.cycleKey ?? null,
+          },
+          calendarTotals: {
+            originalMinutes: view.calendarPricing.strategies.find((s) => s.strategyId === 'original')?.totalMinutes ?? null,
+            manualMinutes: view.calendarPricing.strategies.find((s) => s.strategyId === 'checks-everywhere')?.totalMinutes ?? null,
+            targetedMinutes: view.calendarPricing.proposedTotalMinutes,
+          },
+          environment: view.environment,
+        },
+      };
+      await loaded.store.saveDecisionRecord(loaded.tenantKey, record);
+      await this.recordAudit(loaded.store, loaded.tenantKey, loaded.config.id, loaded.head.revision, actorId, 'CREATE_DECISION_RECORD', period.key, input.summaryNote || 'Created reopenable decision record', [loaded.head.planHash], 'OK', `Decision record ${recordId}`, correlationId, loaded.nowIso);
+      return { data: { record }, meta: this.buildMeta(view, correlationId) };
+    });
+  }
+
+  async getDecisionRecord(ctx: TrustedContext, raw: unknown) {
+    const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'LIVE' ? 'LIVE' : 'SAMPLE';
+    return this.wrap(ctx, preMode, async (correlationId) => {
+      const input = this.parseOrThrow(GetDecisionRecordInputSchema, raw);
+      const actorId = resolveEffectiveActor(ctx, input.mode, input.sampleActorId);
+      const loaded = await this.loadRoutine(ctx, input.mode, input.reviewId, actorId);
+      const participant = requireParticipant(loaded.config, actorId);
+      const record = await loaded.store.getDecisionRecord(loaded.tenantKey, input.recordId);
+      if (!record || record.routineId !== loaded.config.id) {
+        throw new AppError('NOT_FOUND', 'Decision record not found or inaccessible.', { retryable: false });
+      }
+      if (input.mode === 'LIVE' && hasRole(participant, 'EVALUATOR')) {
+        throw new AppError('ACCESS_REQUIRED', 'Decision records are hidden from evaluators.', { retryable: false });
+      }
+      const storedActions = loaded.head.controlData
+        ? await loaded.store.listActions(loaded.tenantKey, loaded.config.id, loaded.head.controlData.cycleKey)
+        : [];
+      const currentInstructions = projectInstructionsForActor(
+        resolveAllInstructions({ head: loaded.head, config: loaded.config, nowIso: loaded.nowIso, storedActions }),
+        participant,
+      );
+      const activeNowCount = Object.values(currentInstructions).filter((i) => i.verified && i.code === 'IN_FORCE').length;
+      const snapshotRoutineHash =
+        typeof record.payload.routinePlanHash === 'string'
+          ? record.payload.routinePlanHash
+          : typeof record.payload.planHash === 'string'
+            ? record.payload.planHash
+            : '';
+      const status =
+        (snapshotRoutineHash && snapshotRoutineHash !== loaded.head.planHash) ||
+        record.configVersion !== loaded.config.version
+          ? 'SUPERSEDED'
+          : loaded.head.state === 'EXPIRED'
+            ? 'EXPIRED'
+            : activeNowCount > 0
+              ? 'STILL_IN_FORCE'
+              : 'NOT_IN_FORCE';
+      const isBroad = hasRole(participant, 'COORDINATOR', 'RECIPIENT', 'FINANCE', 'BACKUP');
+      const allowedScopes = isBroad ? null : new Set(participant.scopes);
+      const rawModes = (record.payload.modeByScope ?? {}) as Record<string, string>;
+      const redactedModes = allowedScopes
+        ? Object.fromEntries(Object.entries(rawModes).filter(([sc]) => allowedScopes.has(sc)))
+        : rawModes;
+      return {
+        data: {
+          record: {
+            ...record,
+            payload: { ...record.payload, modeByScope: redactedModes },
+          },
+          currentAuthority: {
+            status,
+            state: loaded.head.state,
+            currentConfigVersion: loaded.config.version,
+            currentPlanHash: loaded.head.planHash,
+            authorizedGroupCount: activeNowCount,
+            checkedAt: loaded.nowIso,
+            note:
+              status === 'SUPERSEDED'
+                ? 'This older link reflects a previous version of the plan. Current authority differs.'
+                : status === 'EXPIRED'
+                  ? 'Authority from that cycle has expired; teams are back on the original work.'
+                  : status === 'STILL_IN_FORCE'
+                    ? 'An authorized reduction is currently in force for this routine.'
+                    : 'No reduction is currently authorized; this record is a proposal/historical snapshot.',
+          },
+        },
+        meta: { revision: loaded.head.revision, mode: input.mode, evidenceStatus: 'COMPLETE', nextActions: ['openReview'], correlationId, now: loaded.nowIso, schemaReady: true },
+      };
+    });
+  }
+
+  async listDecisionRecords(ctx: TrustedContext, raw: unknown) {
+    const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'LIVE' ? 'LIVE' : 'SAMPLE';
+    return this.wrap(ctx, preMode, async (correlationId) => {
+      const input = this.parseOrThrow(ListDecisionRecordsInputSchema, raw);
+      const actorId = resolveEffectiveActor(ctx, input.mode, input.sampleActorId);
+      const loaded = await this.loadRoutine(ctx, input.mode, input.reviewId, actorId);
+      const participant = requireParticipant(loaded.config, actorId);
+      if (input.mode === 'LIVE' && hasRole(participant, 'EVALUATOR')) {
+        return { data: { records: [] }, meta: { revision: loaded.head.revision, mode: input.mode, evidenceStatus: 'COMPLETE', nextActions: [], correlationId, now: loaded.nowIso, schemaReady: true } };
+      }
+      const records = await loaded.store.listDecisionRecords(loaded.tenantKey, loaded.config.id);
+      return {
+        data: {
+          records: records.map((r) => ({
+            recordId: r.recordId,
+            periodKey: r.periodKey,
+            configVersion: r.configVersion,
+            createdAt: r.createdAt,
+            createdBy: r.createdBy,
+            occurrenceDate: r.payload.occurrenceDate,
+            planMinutes: r.payload.planMinutes,
+            selectedPlanKind: r.payload.selectedPlanKind,
+          })),
+        },
+        meta: { revision: loaded.head.revision, mode: input.mode, evidenceStatus: 'COMPLETE', nextActions: [], correlationId, now: loaded.nowIso, schemaReady: true },
+      };
+    });
+  }
+
+  /** Append-only run-specific correction and adjudication log (migration 019). */
+  async recordAdjudication(ctx: TrustedContext, raw: unknown) {
+    const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'LIVE' ? 'LIVE' : 'SAMPLE';
+    return this.wrap(ctx, preMode, async (correlationId) => {
+      const input = this.parseOrThrow(RecordAdjudicationInputSchema, raw);
+      const actorId = resolveEffectiveActor(ctx, input.mode, input.sampleActorId);
+      const loaded = await this.loadRoutine(ctx, input.mode, input.reviewId, actorId);
+      const participant = requireParticipant(loaded.config, actorId);
+      const run = await loaded.store.getRun(loaded.tenantKey, input.runId);
+      if (!run || run.routineId !== loaded.config.id) {
+        throw new AppError('NOT_FOUND', 'Validation run not found in this review.', { retryable: false });
+      }
+      if ((input.kind === 'DISCREPANCY_RESOLVED' || input.kind === 'CONFIRM_MISS' || input.kind === 'CONFIRM_EXTRA') && actorId === run.createdBy) {
+        throw new AppError('ACCESS_REQUIRED', 'The run author cannot self-adjudicate a discrepancy on their own run. An independent evaluator must record it.', { retryable: false });
+      }
+      if (!hasRole(participant, 'EVALUATOR', 'COORDINATOR')) {
+        throw new AppError('ACCESS_REQUIRED', 'Only an evaluator or coordinator can record an adjudication entry.', { retryable: false });
+      }
+      const row: AdjudicationRecordRow = {
+        adjudicationId: makeOpaqueId('adj'),
+        routineId: loaded.config.id,
+        runId: input.runId,
+        periodKey: input.periodKey,
+        obligationId: input.obligationId,
+        subjectId: input.subjectId ?? null,
+        kind: input.kind,
+        authorId: actorId,
+        createdAt: loaded.nowIso,
+        supersedesId: input.supersedesId ?? null,
+        rationale: input.rationale,
+        evidenceRef: input.evidenceRef,
+      };
+      await loaded.store.saveAdjudication(loaded.tenantKey, row);
+      await this.recordAudit(loaded.store, loaded.tenantKey, loaded.config.id, loaded.head.revision, actorId, 'RECORD_ADJUDICATION', `${input.runId}:${input.periodKey}`, input.rationale, [], 'OK', `${input.kind} recorded`, correlationId, loaded.nowIso);
+      return {
+        data: { adjudication: row },
+        meta: { revision: loaded.head.revision, mode: input.mode, evidenceStatus: 'COMPLETE', nextActions: [], correlationId, now: loaded.nowIso, schemaReady: true },
+      };
+    });
+  }
+
+  async listAdjudications(ctx: TrustedContext, raw: unknown) {
+    const preMode: EnvironmentMode = (raw as { mode?: EnvironmentMode } | null)?.mode === 'LIVE' ? 'LIVE' : 'SAMPLE';
+    return this.wrap(ctx, preMode, async (correlationId) => {
+      const input = this.parseOrThrow(ListAdjudicationsInputSchema, raw);
+      const actorId = resolveEffectiveActor(ctx, input.mode, input.sampleActorId);
+      const loaded = await this.loadRoutine(ctx, input.mode, input.reviewId, actorId);
+      requireParticipant(loaded.config, actorId);
+      const items = await loaded.store.listAdjudications(loaded.tenantKey, loaded.config.id, input.runId);
+      return {
+        data: { adjudications: items },
+        meta: { revision: loaded.head.revision, mode: input.mode, evidenceStatus: 'COMPLETE', nextActions: [], correlationId, now: loaded.nowIso, schemaReady: true },
+      };
+    });
+  }
+
+  /** Builds a blank-state unfamiliar routine strictly inside the isolated sample workspace (zero Jira writes). */
+  async createSandboxRoutine(ctx: TrustedContext, raw: unknown) {
+    return this.wrap(ctx, 'SAMPLE', async (correlationId) => {
+      assertContextMatchesMode(ctx, 'SAMPLE');
+      const input = this.parseOrThrow(CustomSandboxRoutineSchema, raw);
+      const { store, tenantKey } = this.resolveStore(ctx, 'SAMPLE');
+      const routineId = `sample:custom:${makeOpaqueId('rt')}`;
+      const bundle = buildSandboxBundle(input, routineId);
+      const clock = this.resolveClock(ctx, 'SAMPLE');
+      const nowIso = clock.now();
+      const latestPeriod = bundle.periods[bundle.periods.length - 1]!;
+      const compiled = compile(bundle.config, latestPeriod);
+      const planHash = compiled.ok
+        ? (choose(compiled.model, { maxAlternatives: 1 }).chosenPlan?.planHash ?? choose(compiled.model, { maxAlternatives: 1 }).baselinePlan.planHash)
+        : digestCanonical(bundle.config);
+
+      await store.createRoutine(
+        {
+          installationId: tenantKey,
+          routineId,
+          environment: 'SAMPLE',
+          revision: 1,
+          coordinatorId: bundle.config.coordinatorId,
+          activeConfigVersion: 1,
+          planHash,
+          activeCycleId: null,
+          state: 'DRAFT',
+          controlData: null,
+          expiresAt: null,
+          nextDueAt: null,
+          anchorKind: 'SAMPLE',
+          anchorId: routineId,
+          retentionDays: 90,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          installationId: tenantKey,
+          routineId,
+          versionId: 1,
+          configHash: digestCanonical(bundle.config),
+          schemaVersion: 1,
+          config: bundle.config,
+          createdBy: bundle.config.coordinatorId,
+          createdAt: nowIso,
+          reason: 'Created isolated custom sandbox routine',
+        },
+      );
+      await store.saveSnapshot(tenantKey, {
+        snapshotId: `sample:snap:${routineId}`,
+        routineId,
+        periodKey: latestPeriod.key,
+        sourceRevision: 'sandbox-v1',
+        accessScope: 'sample-all',
+        completeness: 'COMPLETE',
+        digest: digestCanonical({ baseline: bundle.baseline, events: bundle.events.map((e) => e.id), periods: bundle.periods.map((p) => p.key) }),
+        baseline: bundle.baseline,
+        events: bundle.events,
+        responses: bundle.responses,
+        periods: bundle.periods,
+        periodSpecs: bundle.periodSpecs,
+        createdAt: nowIso,
+      });
+      for (const r of bundle.responses) await store.saveResponse(tenantKey, routineId, r);
+      const loaded = await this.loadRoutine(ctx, 'SAMPLE', routineId, bundle.config.coordinatorId);
+      const view = await this.assembleReviewView({ ctx, ...loaded, actorId: bundle.config.coordinatorId });
+      return { data: view, meta: this.buildMeta(view, correlationId) };
+    });
+  }
+
+  /** Bounded live cold-start preview: inspects exact Jira facts without writes or invented origins. */
+  async previewColdStart(ctx: TrustedContext, raw: unknown) {
+    return this.wrap(ctx, 'LIVE', async (correlationId) => {
+      assertContextMatchesMode(ctx, 'LIVE');
+      const input = this.parseOrThrow(PreviewColdStartInputSchema, raw);
+      const actorId = resolveEffectiveActor(ctx, 'LIVE');
+      const perms = await this.deps.workSource.checkPermissions({ actorId, projectKeys: input.projectKeys, permissions: ['BROWSE_PROJECTS'] });
+      if (perms.denied.length > 0) {
+        throw new AppError('ACCESS_REQUIRED', `Missing Jira permission(s): ${perms.denied.join(', ')}.`, { retryable: false });
+      }
+      const page = await this.deps.workSource.searchIssuesPage({
+        actorId,
+        projectKeys: input.projectKeys,
+        explicitIssueIds: input.explicitIssueIds,
+        fields: [input.groupFieldId, input.dateFieldId, input.statusFieldId],
+        nextPageToken: null,
+        maxResults: input.maxResults,
+      });
+      const visible = page.issues.filter((i) => !i.restricted && !(i.labels ?? []).includes('subtract-managed'));
+      const restrictedCount = page.issues.filter((i) => i.restricted).length;
+      const groups = new Map<string, number>();
+      for (const iss of visible) {
+        const rawGroup = iss.fields[input.groupFieldId];
+        const names = rawGroup ? rawGroup.split('|').map((v) => v.trim()).filter(Boolean) : ['Unassigned'];
+        for (const n of names) groups.set(n, (groups.get(n) ?? 0) + 1);
+      }
+      const groupList = [...groups.entries()].sort((a, b) => b[1] - a[1]);
+      // Provisional comparison keeps every origin strictly UNKNOWN (Jira alone cannot prove origin).
+      const provSetup = buildSandboxBundle(
+        {
+          title: 'Provisional Jira cold start',
+          description: 'Read-only preview from permitted Jira issues.',
+          zone: 'UTC',
+          dayOfWeek: 5,
+          cutoff: '13:00',
+          delivery: '17:00',
+          closeRule: 'LAST_OCCURRENCE_OF_MONTH',
+          explicitCloseDates: [],
+          periodDates: [resolveOccurrenceDate(localDateInZone(this.deps.clock.now(), 'UTC'), 5)],
+          outputLabel: 'Weekly summary',
+          outputMinutes: 15,
+          historyMinutes: 15,
+          snapshotMinutes: 10,
+          includeCloseControl: false,
+          decisionKind: 'DATE_AND_STATUS',
+          statusFieldLabel: 'Blocked items',
+          dateFieldLabel: 'Promised dates',
+          groups: (groupList.length > 0 ? groupList.slice(0, 6) : [['Unassigned', 0] as [string, number]]).map(([label], i) => ({
+            id: label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || `group-${i + 1}`,
+            label,
+            ownerName: `${label} owner`,
+            packMinutes: 60,
+            checkMinutes: 15,
+            dateOrigin: 'UNKNOWN',
+            statusOrigin: 'INDEPENDENT',
+            privateDateSource: false,
+          })),
+          subjects: [],
+          events: [],
+          replies: [],
+          jiraDateDeliverableGroups: [],
+        },
+        'sample:cold-start-preview',
+      );
+      const latestPeriod = provSetup.periods[0]!;
+      const compiled = compile(provSetup.config, latestPeriod);
+      const planRes = compiled.ok ? choose(compiled.model, { maxAlternatives: 1 }) : null;
+      const topQuestion = prioritizeQuestions(provSetup.config, latestPeriod)[0] ?? null;
+      return {
+        data: {
+          factsRead: visible.slice(0, 25).map((i) => ({
+            id: i.id,
+            key: i.key,
+            summary: i.summary,
+            groupValue: i.fields[input.groupFieldId] ?? 'Unassigned',
+            dateValue: i.fields[input.dateFieldId] ?? null,
+            statusValue: i.fields[input.statusFieldId] ?? null,
+          })),
+          totalVisible: visible.length,
+          restrictedCount,
+          complete: page.isLast || !page.nextPageToken,
+          provisional: {
+            baselineMinutes: planRes?.baselinePlan.recurringMinutes ?? null,
+            smallestKnownMinutes: planRes?.chosenPlan?.recurringMinutes ?? null,
+            unknownOriginCount: provSetup.config.sourceRules.filter((r) => r.origin === 'UNKNOWN').length,
+            note: 'Origins stay UNKNOWN until each group owner confirms where edits happen. No Jira write occurred.',
+          },
+          highestValueQuestion: topQuestion
+            ? {
+                prompt: topQuestion.prompt,
+                explanation: topQuestion.explanation,
+                branches: topQuestion.branches.map((b) => ({ label: b.answerLabel, minutes: b.minutes, planSummary: b.planSummary })),
+              }
+            : null,
+        },
+        meta: { revision: 0, mode: 'LIVE', evidenceStatus: 'INCOMPLETE', nextActions: ['createRoutine'], correlationId, now: this.deps.clock.now(), schemaReady: true },
+      };
+    });
+  }
+
+  /** Isolated sample-only failure & recovery rehearsal. Never writes to Jira or grants live authority. */
+  async rehearseFailure(ctx: TrustedContext, raw: unknown) {
+    return this.wrap(ctx, 'SAMPLE', async (correlationId) => {
+      assertContextMatchesMode(ctx, 'SAMPLE');
+      const input = this.parseOrThrow(RehearseFailureInputSchema, raw);
+      const actorId = resolveEffectiveActor(ctx, 'SAMPLE', input.sampleActorId);
+      const loaded = await this.loadRoutine(ctx, 'SAMPLE', input.reviewId, actorId);
+      const config = loaded.config;
+      const scope = input.scope ?? config.scopes.find((s) => s.id === 'west')?.id ?? config.scopes[0]!.id;
+      const scopeLabel = config.scopes.find((s) => s.id === scope)?.label ?? scope;
+      const baseTime = new Date(Date.parse(loaded.nowIso) + input.advanceMinutes * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      const period = upcoming(config, loaded.nowIso);
+      const compiled = compile(config, period, { isClose: false });
+      const plan = compiled.ok ? (choose(compiled.model, { maxAlternatives: 1 }).chosenPlan ?? choose(compiled.model, { maxAlternatives: 1 }).baselinePlan) : null;
+      const modeByScope = plan?.modeByScope ?? {};
+      const affectedScopes =
+        input.scenario === 'SHARED_STEP_FAILED'
+          ? config.scopes.map((s) => s.id)
+          : [scope];
+      const unchangedScopes = config.scopes.map((s) => s.id).filter((id) => !affectedScopes.includes(id));
+      const rec = this.computeRecoveryForPlan(
+        input.scenario === 'OWNER_UNAVAILABLE'
+          ? {
+              ...config,
+              participants: config.participants.map((p) =>
+                p.actorId === (config.scopes.find((s) => s.id === scope)?.ownerId ?? config.recoveryPolicy.backupOwnerId)
+                  ? { ...p, available: false }
+                  : p,
+              ),
+            }
+          : config,
+        period,
+        modeByScope,
+        plan?.deliveryOptionId,
+        input.scenario === 'MISSED_FALLBACK_DEADLINE'
+          ? new Date(Date.parse(period.deliveryDeadline) - 5 * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+          : baseTime,
+        affectedScopes,
+      );
+      const unsafeAt =
+        input.scenario === 'MISSED_FALLBACK_DEADLINE'
+          ? rec.latestFallbackStart
+          : input.scenario === 'MISSING_REPLY' || input.scenario === 'CANNOT_VERIFY'
+            ? rec.checkGateAt
+            : baseTime;
+      const fallbackIssued = true;
+      const ownerNotified = true;
+      const acknowledged = input.ownerAcknowledged;
+      const recoveryFinished = acknowledged && rec.canRecover;
+      return {
+        data: {
+          simulated: true,
+          jiraWrites: 0,
+          grantsLiveAuthority: false,
+          claimsVerifiedSavings: false,
+          scenario: input.scenario,
+          simulatedClock: input.scenario === 'MISSED_FALLBACK_DEADLINE' ? new Date(Date.parse(period.deliveryDeadline) - 5 * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z') : baseTime,
+          unsafeAt,
+          timeRemainingMinutes: rec.marginMinutes,
+          status: rec.status,
+          affectedGroups: affectedScopes.map((id) => ({
+            scope: id,
+            label: config.scopes.find((s) => s.id === id)?.label ?? id,
+            ownerName: config.participants.find((p) => p.actorId === config.scopes.find((s) => s.id === id)?.ownerId)?.displayName ?? 'Owner',
+            mustResume: config.steps.find((st) => st.scope === id && st.kind === 'PREP')?.label ?? 'Full preparation',
+          })),
+          unchangedGroups: unchangedScopes.map((id) => ({
+            scope: id,
+            label: config.scopes.find((s) => s.id === id)?.label ?? id,
+            keptMode: modeByScope[id] ?? 'FULL',
+          })),
+          stages: {
+            fallbackIssued,
+            ownerNotified,
+            restorationAcknowledged: acknowledged,
+            recoveryVerified: recoveryFinished,
+          },
+          summary: recoveryFinished
+            ? `Recovery verified for ${affectedScopes.length} group(s); ${unchangedScopes.length} independent group(s) remained unchanged.`
+            : !rec.canRecover
+              ? `Fallback issued, but recovery window closed or owner unavailable (${rec.reasons[0] ?? 'escalate manually'}). Restoration is NOT verified.`
+              : `Fallback issued for ${scopeLabel}. Waiting for the affected owner to acknowledge resumption before marking recovery finished.`,
+        },
+        meta: { revision: loaded.head.revision, mode: 'SAMPLE', evidenceStatus: 'HYPOTHETICAL', nextActions: [], correlationId, now: baseTime, schemaReady: true },
+      };
+    });
   }
 }

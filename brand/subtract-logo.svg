@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Subtract">
+  <title>Subtract</title>
+  <path fill="#3946E9" d="M17 0H47C58 0 64 6 64 17V27L27 64H17C6 64 0 58 0 47V17C0 6 6 0 17 0Z"/>
+  <path fill="#23D5B1" d="M64 33V47C64 58 58 64 47 64H33Z"/>
+  <rect fill="#FFFFFF" x="12" y="26" width="34" height="9" rx="1.5"/>
+</svg>

@@ -10,3 +10,5 @@ export * from './impact';
 export * from './scenario';
 export * from './setup';
 export * from './connected';
+export * from './diagnostics';
+export * from './oracle';

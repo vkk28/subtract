@@ -38,7 +38,7 @@ export function SourcePanel() {
 
   if (!view || view.environment !== 'LIVE') {
     return (
-      <section className="card"><h2 className="card__title">Sources</h2><p className="muted">The sample uses synthetic history. Install SUBTRACT on your Jira site to capture real history.</p></section>
+      <section className="card"><h2 className="card__title">Sources</h2><p className="muted">The sample uses synthetic history. Install Subtract on your Jira site to capture real history.</p></section>
     );
   }
   const periodKey = end || view.trial?.cycleKey || view.nextOccurrence;

@@ -1,15 +1,23 @@
 import {
+  CustomSandboxRoutineSchema,
   RoutineSetupSchema,
+  type BaselineState,
   type ChoiceGroup,
+  type CustomSandboxRoutine,
+  type EventRecord,
   type EvidenceRoute,
   type ObligationSpec,
   type Participant,
+  type PeriodSpec,
+  type PeriodWindow,
   type Requirement,
   type RoutineConfig,
   type RoutineSetup,
   type SourceRule,
+  type TargetedResponse,
   type WorkStep,
 } from '@subtract/contracts';
+import { addDaysLocal, buildPeriodWindow } from './calendar';
 
 /**
  * Builds a RoutineConfig from the four setup answers (§6). Pure and deterministic: the same answers
@@ -489,4 +497,232 @@ export function buildRoutineFromSetup(raw: RoutineSetup): RoutineConfig {
 
     concerns: [],
   };
+}
+
+/**
+ * Builds a complete, unfamiliar synthetic sandbox routine (config + periods + baseline + events +
+ * replies) from blank-state user inputs. Zero precomputed answers — everything runs through the
+ * real setup builder, calendar, coverage, optimizer, replay, and pricing engine.
+ */
+export function buildSandboxBundle(raw: CustomSandboxRoutine, routineId: string): {
+  config: RoutineConfig;
+  periods: PeriodWindow[];
+  periodSpecs: PeriodSpec[];
+  baseline: BaselineState;
+  events: EventRecord[];
+  responses: TargetedResponse[];
+} {
+  const s = CustomSandboxRoutineSchema.parse(raw);
+  const coordId = 'sample:custom:coord';
+  const recipId = 'sample:custom:recipient';
+  const finId = 'sample:custom:finance';
+  const evalId = 'sample:custom:evaluator';
+  const backupId = 'sample:custom:backup';
+
+  const people: RoutineSetup['people'] = [
+    { actorId: coordId, displayName: 'Coordinator (you)', roles: ['COORDINATOR'], available: true, backupFor: [] },
+    { actorId: recipId, displayName: 'Decision owner', roles: ['RECIPIENT'], available: true, backupFor: [] },
+    { actorId: finId, displayName: 'Close reviewer', roles: ['FINANCE', 'RECIPIENT'], available: true, backupFor: [] },
+    { actorId: evalId, displayName: 'Independent evaluator', roles: ['EVALUATOR'], available: true, backupFor: [] },
+    { actorId: backupId, displayName: 'Recovery backup', roles: ['BACKUP'], available: true, backupFor: [] },
+    ...s.groups.map((g) => ({
+      actorId: `sample:custom:owner-${g.id}`,
+      displayName: g.ownerName,
+      roles: ['PRODUCER'] as Array<'PRODUCER'>,
+      available: true,
+      backupFor: [],
+    })),
+  ];
+
+  const decisions: Array<'status' | 'date'> =
+    s.decisionKind === 'STATUS_ONLY' ? ['status'] : ['status', 'date'];
+
+  const setup: RoutineSetup = {
+    id: routineId,
+    title: s.title,
+    description: s.description,
+    coordinatorId: coordId,
+    evaluatorIds: [evalId],
+    backupId,
+    people,
+    anchor: { kind: 'SAMPLE', id: routineId, title: s.title },
+    sourceProjectKeys: [],
+    fieldMap: {
+      statusFieldId: 'status',
+      blockedStatusIds: ['Blocked'],
+      trackedDateFieldId: 'promised',
+      trackedDateFieldName: s.dateFieldLabel,
+      scopeFieldId: 'group',
+      firstAssignmentCounts: false,
+      clearingCounts: true,
+      confirmed: true,
+    },
+    statusLabel: s.statusFieldLabel,
+    dateLabel: s.dateFieldLabel,
+    zone: s.zone,
+    dayOfWeek: s.dayOfWeek,
+    cutoff: s.cutoff,
+    delivery: s.delivery,
+    closeRule: s.closeRule,
+    explicitCloseDates: s.explicitCloseDates,
+    groups: s.groups.map((g) => ({
+      id: g.id,
+      label: g.label,
+      ownerId: `sample:custom:owner-${g.id}`,
+      fieldValues: [g.label],
+      packMinutes: g.packMinutes,
+      packAvailable: true,
+      checkMinutes: g.checkMinutes,
+      checkAvailable: true,
+      statusOrigin: g.statusOrigin,
+      dateOrigin: g.dateOrigin,
+      originConfirmedBy: g.dateOrigin !== 'UNKNOWN' ? `sample:custom:owner-${g.id}` : undefined,
+      privateDateSource: g.privateDateSource,
+      dateSourceReference: g.dateOrigin === 'REQUIRES_STEP' ? 'Recorded during preparation' : g.dateOrigin === 'INDEPENDENT' ? 'Independent record' : 'Unconfirmed',
+    })),
+    outputs: [
+      {
+        id: 'primary',
+        label: s.outputLabel,
+        ownerId: coordId,
+        minutes: s.outputMinutes,
+        audience: 'readers',
+        recipientActorId: recipId,
+        decisions,
+      },
+    ],
+    alternatives: {
+      history: s.historyMinutes !== null ? { minutes: s.historyMinutes, ownerId: coordId, available: true } : null,
+      snapshot: s.snapshotMinutes !== null ? { minutes: s.snapshotMinutes, ownerId: coordId, available: true } : null,
+    },
+    close: s.includeCloseControl
+      ? { recipientActorId: finId, label: 'Full detail at close', groups: '*' }
+      : null,
+    jiraDateDeliverableGroups: s.jiraDateDeliverableGroups,
+    retentionDays: 90,
+  };
+
+  const baseConfig = buildRoutineFromSetup(setup);
+  const subjects = s.subjects.map((sub) => ({
+    id: sub.id,
+    key: sub.key,
+    label: sub.label,
+    scope: sub.scopeId,
+    permittedReference: sub.key,
+    metadata: {},
+  }));
+
+  const obligations: ObligationSpec[] =
+    s.decisionKind === 'UNCONFIRMED_FACT'
+      ? [
+          ...baseConfig.obligations.filter((o) => o.id === 'status'),
+          {
+            id: 'unconfirmed-fact',
+            label: s.dateFieldLabel,
+            kind: 'UNCONFIRMED_FACT',
+            field: 'promised',
+            targetValue: 'confirmed',
+            valueType: 'STRING',
+            predicate: 'date',
+            acceptsTargetedReply: true,
+            requiresHistoryRoute: false,
+            factKeyPrefix: 'date',
+            treatUnknownAsFlagged: true,
+            firstAssignmentCounts: false,
+            clearingCounts: true,
+            closeOnly: false,
+            includeInListComparison: true,
+          },
+        ]
+      : s.decisionKind === 'STATUS_ONLY'
+        ? baseConfig.obligations.filter((o) => o.kind !== 'CHANGED_IN_WINDOW')
+        : baseConfig.obligations;
+
+  const config: RoutineConfig = {
+    ...baseConfig,
+    subjects,
+    obligations,
+  };
+
+  const sortedDates = [...new Set(s.periodDates)].sort();
+  const periods: PeriodWindow[] = sortedDates.map((d, i) => {
+    const prev = i > 0 ? sortedDates[i - 1]! : addDaysLocal(d, -7);
+    return buildPeriodWindow(d, prev, {
+      zone: config.zone,
+      cutoff: config.cutoff,
+      delivery: config.delivery,
+      dayOfWeek: config.dayOfWeek,
+      closeRule: config.closeRule,
+      explicitCloseDates: config.explicitCloseDates,
+    });
+  });
+
+  const periodSpecs: PeriodSpec[] = periods.map((p) => ({
+    ...p,
+    frozenPopulation: subjects.map((x) => x.id),
+    populationConfirmed: true,
+    sourceCursors: {},
+    completeness: 'COMPLETE',
+    missingReasons: [],
+    missingSubjectIds: [],
+  }));
+
+  const baselineValues: BaselineState['values'] = {};
+  for (const sub of s.subjects) {
+    baselineValues[sub.id] = {
+      status: { value: sub.initialStatus, unknown: false, sourceOrigin: 'INDEPENDENT' },
+      promised: {
+        value: sub.initialDate,
+        unknown: false,
+        sourceOrigin: s.groups.find((g) => g.id === sub.scopeId)?.dateOrigin ?? 'UNKNOWN',
+      },
+    };
+  }
+  const baseline: BaselineState = {
+    asOf: periods[0]!.previousCutoff,
+    values: baselineValues,
+    source: 'FIXTURE',
+    complete: true,
+    missingReasons: [],
+  };
+
+  const events: EventRecord[] = s.events.map((e, idx) => ({
+    id: `sandbox-ev-${idx + 1}`,
+    subjectId: e.subjectId,
+    source: 'sandbox',
+    sourceRevision: `rev-${idx + 1}`,
+    entryPosition: idx,
+    field: e.field,
+    oldValue: e.oldValue,
+    newValue: e.newValue,
+    observableAt: e.observableAt,
+    recordedAt: e.observableAt,
+    sourceSequence: idx,
+    authorId: e.authorId,
+    isIndependentAbsoluteObservation: false,
+  }));
+
+  const responses: TargetedResponse[] = s.replies.map((r, idx) => {
+    const p = periods.find((x) => x.localDate === r.periodDate) ?? periods[periods.length - 1]!;
+    const owner = `sample:custom:owner-${r.scopeId}`;
+    return {
+      id: `sandbox-rep-${idx + 1}`,
+      periodKey: p.key,
+      scope: r.scopeId,
+      expectedRespondent: owner,
+      submittedBy: r.kind === 'PENDING' ? null : owner,
+      kind: r.kind,
+      subjectIds: r.subjectIds,
+      coveredFrom: p.previousCutoff,
+      coveredThrough: r.kind === 'PENDING' ? null : p.cutoff,
+      submittedAt: r.kind === 'PENDING' ? null : p.cutoff,
+      sourceEvidenceAt: r.kind === 'PENDING' ? null : p.cutoff,
+      evidencePointer: r.evidencePointer,
+      isFixtureDefault: false,
+      confirmation: 'GROUP_CONFIRMED',
+      reviewedSubjectIds: subjects.filter((x) => x.scope === r.scopeId).map((x) => x.id),
+    };
+  });
+
+  return { config, periods, periodSpecs, baseline, events, responses };
 }

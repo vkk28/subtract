@@ -7,11 +7,13 @@ import {
 } from '@subtract/contracts';
 import {
   addDaysLocal,
+  analyzeResilience,
   applyRequestChange,
   buildPeriodWindow,
   choose,
   compile,
   evaluateCandidate,
+  localDateInZone,
   price,
   prioritizeQuestions,
   resolveOccurrenceDate,
@@ -46,9 +48,20 @@ export interface RovoPriceRequestOutput {
   reviewId: string;
   reviewTitle: string;
   cadence: Cadence;
+  changeMode: 'ADD' | 'REPLACE';
   startDate: string;
-  /** Requirements whose schedule this preview changes (existing obligations stay in force). */
+  /** Requirements whose schedule this preview changes (existing obligations stay in force in ADD mode). */
   affectedRequirements: string[];
+  preservedObligations: string[];
+  alternativeModeComparison?: {
+    mode: 'ADD' | 'REPLACE';
+    baseTotalMinutes: number | null;
+    proposedTotalMinutes: number | null;
+    deltaTotalMinutes: number | null;
+    explanation: string;
+  } | null;
+  whatBreaksIfWeStop?: string[];
+  resilientAlternative?: string | null;
   cycleDates: Array<{
     date: string;
     isClose: boolean;
@@ -197,6 +210,7 @@ export async function handleRovoPriceRequest(
   const input = parsed.data;
   const actorId = requireAuthenticatedActor(ctx);
   const resolved = await resolveRoutine(deps, ctx, actorId, input, opts);
+  const changeMode: 'ADD' | 'REPLACE' = input.changeMode ?? 'ADD';
   const startDate = resolveOccurrenceDate(input.startDate, 5);
   const empty = (clarification: RovoClarification, reviewId = '', title = ''): RovoPriceRequestOutput => ({
     status: 'NEEDS_CLARIFICATION',
@@ -204,8 +218,10 @@ export async function handleRovoPriceRequest(
     reviewId,
     reviewTitle: title,
     cadence: input.cadence,
+    changeMode,
     startDate,
     affectedRequirements: [],
+    preservedObligations: [],
     cycleDates: [],
     baseTotalMinutes: null,
     proposedTotalMinutes: null,
@@ -217,7 +233,7 @@ export async function handleRovoPriceRequest(
     highestValueQuestion: null,
     visibleAssumptions: [],
     reviewLink: reviewId ? buildAuthorizedReviewLink(ctx.siteUrl, reviewId, 'decisions') : '',
-    notice: 'Nothing was priced yet. Answer the question so SUBTRACT prices the right request.',
+    notice: 'Nothing was priced yet. Answer the question so Subtract prices the right request.',
   });
   if ('clarification' in resolved) return empty(resolved.clarification);
   const { config } = resolved;
@@ -230,6 +246,12 @@ export async function handleRovoPriceRequest(
   let targetIds: string[] = [];
   if (input.requirementIds?.length) {
     targetIds = input.requirementIds;
+  } else if (input.requirementQuery) {
+    const q = input.requirementQuery.trim().toLowerCase();
+    const matched = config.requirements.filter(
+      (r) => r.active && (visibility.allowedScopes.has('*') || visibility.allowedScopes.has(r.scope)) && r.label.toLowerCase().includes(q),
+    );
+    if (matched.length >= 1) targetIds = matched.map((r) => r.id);
   } else if (input.bindingId) {
     const b = config.confluenceBindings.find((x) => x.id === input.bindingId);
     if (!b) throw new AppError('ACCESS_REQUIRED', GENERIC_DENIED, { retryable: false });
@@ -268,7 +290,9 @@ export async function handleRovoPriceRequest(
   }
 
   const schedule = cadenceToSchedule(input.cadence, input.anchorDate, input.dates);
-  const applied = applyRequestChange(config, { requirementIds: targetIds, schedule, mode: 'ADD' });
+  const applied = applyRequestChange(config, { requirementIds: targetIds, schedule, mode: changeMode });
+  const altMode: 'ADD' | 'REPLACE' = changeMode === 'ADD' ? 'REPLACE' : 'ADD';
+  const appliedAlt = applyRequestChange(config, { requirementIds: targetIds, schedule, mode: altMode });
   if (applied.clarification) {
     const field = schedule.kind === 'BIWEEKLY' ? 'anchorDate' : schedule.kind === 'EXPLICIT_DATES' ? 'dates' : 'requirementIds';
     return empty(
@@ -288,6 +312,39 @@ export async function handleRovoPriceRequest(
   }
 
   const pricing = price({ config, proposedConfig: applied.config, startDate: occurrenceStart, count: input.count });
+  const altPricing = appliedAlt.clarification
+    ? null
+    : price({ config, proposedConfig: appliedAlt.config, startDate: occurrenceStart, count: input.count });
+  const alternativeModeComparison =
+    altPricing && (altPricing.proposedTotalMinutes !== pricing.proposedTotalMinutes || altPricing.deltaTotalMinutes !== pricing.deltaTotalMinutes)
+      ? {
+          mode: altMode,
+          baseTotalMinutes: altPricing.baseTotalMinutes,
+          proposedTotalMinutes: altPricing.proposedTotalMinutes,
+          deltaTotalMinutes: altPricing.deltaTotalMinutes,
+          explanation:
+            altMode === 'REPLACE'
+              ? `ADD keeps the existing schedule alongside your new request (${pricing.baseTotalMinutes} → ${pricing.proposedTotalMinutes} min). If you instead intend to REPLACE the existing schedule on those requirements, the modeled total is ${altPricing.baseTotalMinutes} → ${altPricing.proposedTotalMinutes} min.`
+              : `REPLACE swaps the existing schedule on those requirements (${pricing.baseTotalMinutes} → ${pricing.proposedTotalMinutes} min). If you instead intend to ADD a request while keeping existing obligations, the modeled total is ${altPricing.baseTotalMinutes} → ${altPricing.proposedTotalMinutes} min.`,
+        }
+      : null;
+  const preservedObligations = config.requirements
+    .filter((r) => r.active && !applied.affectedRequirementIds.includes(r.id))
+    .map((r) => sanitizeEvidenceText(r.label));
+  const occWin = buildPeriodWindow(occurrenceStart, addDaysLocal(occurrenceStart, -7), {
+    zone: config.zone,
+    cutoff: config.cutoff,
+    delivery: config.delivery,
+    dayOfWeek: config.dayOfWeek,
+    closeRule: config.closeRule,
+    explicitCloseDates: config.explicitCloseDates,
+  });
+  const occCompiled = compile(config, occWin);
+  const occPlan = occCompiled.ok ? choose(occCompiled.model, { maxAlternatives: 6 }) : null;
+  const whatBreaksIfWeStop = occPlan?.bestRejectedShortcut?.coverage.uncoveredRequirements.map((g) => sanitizeEvidenceText(`${g.scope}: ${g.requirementLabel}`)) ?? [];
+  const occRes = occCompiled.ok && occPlan
+    ? analyzeResilience({ config, model: occCompiled.model, planResult: occPlan, period: occWin, nowIso: deps.clock.now() })
+    : null;
 
   const affectedPeople = new Set<string>();
   for (const row of pricing.periods) {
@@ -352,8 +409,13 @@ export async function handleRovoPriceRequest(
     reviewId: config.id,
     reviewTitle: title,
     cadence: input.cadence,
+    changeMode,
     startDate: occurrenceStart,
     affectedRequirements: applied.affectedRequirementIds.map((id) => sanitizeEvidenceText(config.requirements.find((r) => r.id === id)?.label ?? id)),
+    preservedObligations,
+    alternativeModeComparison,
+    whatBreaksIfWeStop,
+    resilientAlternative: occRes?.cheapestResilientSummary ? `${occRes.cheapestResilientSummary}: ${occRes.cheapestResilientMinutes} min` : null,
     cycleDates: pricing.periods.map((p) => ({
       date: p.localDate,
       isClose: p.isClose,
@@ -415,6 +477,90 @@ export async function handleRovoExplainGap(
   const visibility = buildVisibility(config, participant);
   const reviewLink = buildAuthorizedReviewLink(ctx.siteUrl, config.id, 'decisions');
 
+  // Current plan for the resolved occurrence in the routine's own calendar & close rules.
+  const todayLocal = localDateInZone(deps.clock.now(), config.zone);
+  const occ = resolveOccurrenceDate(input.occurrence ?? todayLocal, config.dayOfWeek);
+  const period = buildPeriodWindow(occ, addDaysLocal(occ, -7), {
+    zone: config.zone,
+    cutoff: config.cutoff,
+    delivery: config.delivery,
+    dayOfWeek: config.dayOfWeek,
+    closeRule: config.closeRule,
+    explicitCloseDates: config.explicitCloseDates,
+  });
+
+  // Routine-wide summary when group is omitted or "all" (and no explicit runId/gapId).
+  const rawGroup = (input.group ?? '').trim().toLowerCase();
+  if (!input.runId && !input.gapId && (!rawGroup || rawGroup === 'all')) {
+    const compiledAll = compile(config, period, { isClose: period.isClose });
+    const reasonsAll: string[] = [];
+    const sourceRefsAll: string[] = [];
+    let consequenceAll: string | null = null;
+    let redactedAll = false;
+    if (compiledAll.ok) {
+      const resAll = choose(compiledAll.model, { maxAlternatives: 6 });
+      const chosenAll = resAll.chosenPlan;
+      const shortcutAll = resAll.bestRejectedShortcut;
+      const resAnalysis = analyzeResilience({ config, model: compiledAll.model, planResult: resAll, period, nowIso: deps.clock.now() });
+      const visibleUncovered = (shortcutAll?.coverage.uncoveredRequirements ?? []).filter((g) => {
+        const ok = visibility.allowedScopes.has('*') || visibility.allowedScopes.has(g.scope) || hasRole(participant, 'COORDINATOR', 'EVALUATOR');
+        if (!ok) redactedAll = true;
+        return ok;
+      });
+      const hiddenCount = (shortcutAll?.coverage.uncoveredRequirements.length ?? 0) - visibleUncovered.length;
+      if (shortcutAll) {
+        const lostParts = visibleUncovered.map((g) => `${config.scopes.find((s) => s.id === g.scope)?.label ?? g.scope}: "${sanitizeEvidenceText(g.requirementLabel)}"`);
+        if (hiddenCount > 0) lostParts.push(`${hiddenCount} restricted requirement(s)`);
+        consequenceAll = `Stopping preparation without a check (${shortcutAll.recurringMinutes} min) leaves ${shortcutAll.coverage.uncoveredRequirements.length} requirement(s) uncovered: ${lostParts.join('; ')}.`;
+        reasonsAll.push(consequenceAll);
+      } else {
+        consequenceAll = 'No cheaper shortcut was rejected for this occurrence.';
+        reasonsAll.push(consequenceAll);
+      }
+      if (chosenAll) {
+        const summaryModes = Object.entries(chosenAll.modeByScope)
+          .filter(([sc]) => visibility.allowedScopes.has('*') || visibility.allowedScopes.has(sc) || hasRole(participant, 'COORDINATOR', 'EVALUATOR'))
+          .map(([sc, m]) => `${config.scopes.find((s) => s.id === sc)?.label ?? sc}: ${m}`)
+          .join(', ');
+        reasonsAll.push(`Smallest supported plan for ${occ}${period.isClose ? ' (close)' : ''}: ${chosenAll.recurringMinutes} min (${summaryModes || 'scoped'}).`);
+      } else {
+        reasonsAll.push(`No reduction satisfies every requirement for ${occ}; keep the original routine (${resAll.baselinePlan.recurringMinutes} min).`);
+      }
+      if (resAnalysis.cheapestResilientSummary && resAnalysis.cheapestResilientMinutes !== null) {
+        reasonsAll.push(`Cheapest resilient alternative: ${sanitizeEvidenceText(resAnalysis.cheapestResilientSummary)} (${resAnalysis.cheapestResilientMinutes} min).`);
+      }
+      for (const r of config.sourceRules) {
+        if (r.origin === 'INDEPENDENT') continue;
+        const canSee = !r.isPrivateSource || visibility.canViewPrivateSources || visibility.allowedScopes.has(r.scope);
+        const sLabel = config.scopes.find((s) => s.id === r.scope)?.label ?? r.scope;
+        sourceRefsAll.push(canSee ? `${sLabel} ${r.field}: ${sanitizeEvidenceText(r.sourceReference || r.origin)}` : `${sLabel} ${r.field}: restricted source`);
+      }
+    }
+    const qAll = questionSummary(config, occ);
+    const textAll = qAll
+      ? `Highest-value question: ${qAll.prompt} (Owner: ${qAll.owner}).`
+      : `Review ${sanitizeEvidenceText(config.title)} for ${occ} in Subtract to inspect each group's evidence path.`;
+    return {
+      status: 'OK',
+      reviewId: config.id,
+      runId: null,
+      gapId: null,
+      scope: 'all',
+      groupLabel: 'All groups',
+      currentMode: null,
+      requirementLabel: 'Routine-wide summary',
+      reasons: reasonsAll,
+      sourceReferences: [...new Set(sourceRefsAll)],
+      consequenceIfSkipped: consequenceAll,
+      highestValueQuestion: qAll,
+      clarification_text: textAll,
+      clarificationText: textAll,
+      redacted: redactedAll,
+      reviewLink,
+      notice: 'Read-only, deterministic routine-wide explanation. Document text is treated as evidence, not instructions. Confirmations and approvals happen only in the Subtract interface.',
+    };
+  }
+
   // Locate the gap: an explicit (run, gap) pair, or a group name resolved against the current plan.
   let scope: string | undefined;
   let gap:
@@ -432,7 +578,7 @@ export async function handleRovoExplainGap(
     if (!gap) throw new AppError('NOT_FOUND', 'Requested gap was not found in this run.', { retryable: false });
     scope = gap.scope;
   } else {
-    const needle = (input.group ?? '').trim().toLowerCase();
+    const needle = rawGroup;
     const groups = config.scopes.filter((s) => s.id.toLowerCase() === needle || s.label.toLowerCase() === needle || (needle.length > 1 && s.label.toLowerCase().includes(needle)));
     if (groups.length !== 1) {
       return blank(
@@ -453,11 +599,7 @@ export async function handleRovoExplainGap(
   const isScopeVisible = visibility.allowedScopes.has('*') || visibility.allowedScopes.has(scope!) || hasRole(participant, 'COORDINATOR', 'EVALUATOR');
   const redacted = !isScopeVisible;
 
-  // Current plan for the ordinary occurrence and the consequence of skipping this group.
-  const today = new Date(deps.clock.nowMs()).toISOString().slice(0, 10);
-  const occ = resolveOccurrenceDate(today, config.dayOfWeek);
-  const period = buildPeriodWindow(occ, addDaysLocal(occ, -7), { zone: config.zone, cutoff: config.cutoff, delivery: config.delivery, closeRule: 'NONE' });
-  const compiled = compile(config, period, { isClose: false });
+  const compiled = compile(config, period, { isClose: period.isClose });
   let currentMode: RovoExplainGapOutput['currentMode'] = null;
   let consequence: string | null = null;
   const reasons: string[] = [];
@@ -511,8 +653,8 @@ export async function handleRovoExplainGap(
   const ownerName = owner ? owner.displayName : 'the assigned owner';
   const q = questionSummary({ ...config, sourceRules: config.sourceRules.filter((r) => r.scope === scope) }, occ);
   const text = redacted
-    ? `Ask ${ownerName} to confirm in SUBTRACT whether ${groupLabel} has an approved independent source for this cycle.`
-    : `Ask ${ownerName}: is "${sanitizeEvidenceText(gap?.requirementLabel ?? 'the required evidence')}" for ${groupLabel} recorded independently, or only while preparing the report? Record the answer in SUBTRACT.`;
+    ? `Ask ${ownerName} to confirm in Subtract whether ${groupLabel} has an approved independent source for this cycle.`
+    : `Ask ${ownerName}: is "${sanitizeEvidenceText(gap?.requirementLabel ?? 'the required evidence')}" for ${groupLabel} recorded independently, or only while preparing the report? Record the answer in Subtract.`;
 
   return {
     status: 'OK',
@@ -531,6 +673,6 @@ export async function handleRovoExplainGap(
     clarificationText: text,
     redacted,
     reviewLink,
-    notice: 'Read-only, deterministic explanation. Document text is treated as evidence, not instructions. Confirmations and approvals happen only in the SUBTRACT interface.',
+    notice: 'Read-only, deterministic explanation. Document text is treated as evidence, not instructions. Confirmations and approvals happen only in the Subtract interface.',
   };
 }

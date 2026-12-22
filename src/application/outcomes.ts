@@ -94,6 +94,10 @@ export async function assembleImpact(input:{
         }
       }
     }
+    const adjs = live ? await store.listAdjudications(tenantKey, config.id, completed?.runId) : [];
+    const openedAdjs = adjs.filter((a) => a.kind === 'DISCREPANCY_OPEN' || a.kind === 'CONFIRM_MISS').length;
+    const resolvedAdjs = adjs.filter((a) => a.kind === 'DISCREPANCY_RESOLVED').length;
+    const unresolvedDiscrepancies = Math.max(0, openedAdjs - resolvedAdjs);
     return computeImpact({
       mode: head.environment,
       originalCostMinutes: origCost,
@@ -108,5 +112,6 @@ export async function assembleImpact(input:{
       unresolvedWorkReasons: live ? (completed?.replayResult.periods.flatMap(p=>p.dataQualityIssues) ?? []) : chosenReplay
         ? chosenReplay.periods.flatMap((p) => p.dataQualityIssues)
         : ['No feasible replay plan available.'],
+      unresolvedDiscrepancies,
     });
 }

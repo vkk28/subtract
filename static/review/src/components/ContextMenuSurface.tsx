@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { openGlobalReview } from '../bridge.js';
+import { BrandMark } from './BrandMark.js';
 import { useActions } from './actions.js';
 
 const WordingPanel = lazy(() => import('./WordingPanel.js').then((m) => ({ default: m.WordingPanel })));
@@ -29,6 +30,8 @@ export function ContextMenuSurface({ pageId, selectedText, routines, onPickRouti
   const [err, setErr] = useState<string | null>(null);
   const [links, setLinks] = useState<Link[]>([]);
   const [graphMsg, setGraphMsg] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMoreLinks, setHasMoreLinks] = useState(false);
   const bindingId: string | undefined = undefined;
   const reviewId = view?.reviewId;
 
@@ -48,7 +51,7 @@ export function ContextMenuSurface({ pageId, selectedText, routines, onPickRouti
     return (
       <main className="main-wrap main-wrap--narrow" id="main-content" data-testid="context-menu-surface">
         <div className="card stack">
-          <div className="row"><img src="./subtract-logo.svg" alt="" width={20} height={20} aria-hidden="true" /><strong>Price this request</strong></div>
+          <div className="row"><BrandMark size={20} decorative /><strong>Price this request</strong></div>
           <div className="callout callout--info" data-testid="cm-empty">
             <strong>No review you can open is linked to this page yet.</strong>
             <div className="muted">Start a review of the report this sentence describes, or ask its coordinator to add you. Nothing is chosen for you.</div>
@@ -65,12 +68,18 @@ export function ContextMenuSurface({ pageId, selectedText, routines, onPickRouti
     const r = await run('bindConfluenceSelection', { pageId, selectedText, occurrenceIndex: occ, contextBefore: matches?.[occ]?.before.slice(-80) ?? '', contextAfter: matches?.[occ]?.after.slice(0, 80) ?? '' }, 'The passage is saved. Link it to the requirements it governs next.');
     if (!r.ok && !r.stale) setErr(r.error.message);
   };
-  const discover = async () => {
+  const discover = async (cursor?: string | null) => {
     setGraphMsg(null);
-    const r = await read<{ links: Link[]; partial: boolean; warnings: string[]; graphAvailable: boolean }>('discoverUses', { briefPageId: pageId });
+    const r = await read<{ links: Link[]; partial: boolean; warnings: string[]; graphAvailable: boolean; hasMore?: boolean; nextCursor?: string | null }>('discoverUses', { briefPageId: pageId, ...(cursor ? { cursor } : {}) });
     if (r.ok) {
-      setLinks(r.data.links);
-      setGraphMsg(!r.data.graphAvailable ? 'Teamwork Graph is not available here, so link requirements by hand. This does not mean there are no dependencies.' : r.data.partial ? `Partial result: ${r.data.warnings.join(' ')} Missing results are not evidence of no dependency.` : `${r.data.links.length} related source(s) found. Suggestions only; an owner confirms.`);
+      setLinks((prev) => {
+        if (!cursor) return r.data.links;
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...r.data.links.filter((x) => !seen.has(x.id))];
+      });
+      setHasMoreLinks(Boolean(r.data.hasMore && r.data.nextCursor));
+      setNextCursor(r.data.nextCursor ?? null);
+      setGraphMsg(!r.data.graphAvailable ? 'Teamwork Graph is not available here, so link requirements by hand. This does not mean there are no dependencies.' : r.data.partial ? `Partial result: ${r.data.warnings.join(' ')} Missing results are not evidence of no dependency.` : `${r.data.links.length} related source(s) found. Suggestions only; an owner confirms before anything binds.`);
     } else setGraphMsg(r.error.message);
   };
   return (
@@ -78,7 +87,7 @@ export function ContextMenuSurface({ pageId, selectedText, routines, onPickRouti
       <div className="stack" style={{ gap: 12 }}>
         <div className="card stack">
           <div className="row row--between">
-            <div className="row"><img src="./subtract-logo.svg" alt="" width={20} height={20} aria-hidden="true" /><strong>Price this request</strong>{isSample ? <span className="sample-pill">Sample</span> : null}</div>
+            <div className="row"><BrandMark size={20} decorative /><strong>Price this request</strong>{isSample ? <span className="sample-pill">Sample</span> : null}</div>
             <button type="button" className="btn btn--sm btn--subtle" onClick={() => (onBackToGlobal ? onBackToGlobal() : void openGlobalReview(view.reviewId, 'decisions'))}>Open review</button>
           </div>
           {routines.length > 1 ? (
@@ -99,7 +108,8 @@ export function ContextMenuSurface({ pageId, selectedText, routines, onPickRouti
           {err ? <div className="callout callout--danger" role="alert">{err}</div> : null}
           <div className="row">
             {!existing ? <button type="button" className="btn btn--primary btn--sm" disabled={busy || !matches?.length} onClick={() => void bind()} data-testid="cm-bind-btn">Use this passage</button> : <span className="lozenge lozenge--success">Saved · {existing.status === 'UNBOUND' ? 'not linked to requirements yet' : existing.status.toLowerCase().replace('_', ' ')}</span>}
-            {!isSample ? <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void discover()}>Find related work</button> : null}
+            {!isSample ? <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void discover(null)}>Find related work</button> : null}
+            {!isSample && hasMoreLinks && nextCursor ? <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void discover(nextCursor)}>Load more related work</button> : null}
           </div>
           {graphMsg ? <div className="callout callout--info" role="status">{graphMsg}</div> : null}
           {links.length > 0 ? <ul>{links.map((l) => <li key={l.id}>{l.toTitle} — {l.status.toLowerCase().replace(/_/g, ' ')}{l.ownerDisplayName ? `, owner ${l.ownerDisplayName}` : ', owner unknown'}</li>)}</ul> : null}

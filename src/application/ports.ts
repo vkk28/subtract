@@ -177,6 +177,31 @@ export interface SetupDraftRow {
   updatedAt: string;
 }
 
+export interface DecisionRecordRow {
+  recordId: string;
+  routineId: string;
+  periodKey: string;
+  configVersion: number;
+  createdBy: string;
+  createdAt: string;
+  payload: Record<string, unknown>;
+}
+
+export interface AdjudicationRecordRow {
+  adjudicationId: string;
+  routineId: string;
+  runId: string;
+  periodKey: string;
+  obligationId: string;
+  subjectId: string | null;
+  kind: 'CORRECTION' | 'DISCREPANCY_OPEN' | 'DISCREPANCY_RESOLVED' | 'CONFIRM_MISS' | 'CONFIRM_EXTRA';
+  authorId: string;
+  createdAt: string;
+  supersedesId: string | null;
+  rationale: string;
+  evidenceRef: string;
+}
+
 export interface CapturePart {
   captureId: string;
   routineId: string;
@@ -283,6 +308,15 @@ export interface TrialStore {
   /** Resumable capture parts (issue, changelog and worklog pages) under one capture ID (R02). */
   saveCapturePart(installationId: string, part: CapturePart): Promise<void>;
   listCaptureParts(installationId: string, captureId: string): Promise<CapturePart[]>;
+
+  /** Reopenable occurrence decision records (migration 018). */
+  saveDecisionRecord(installationId: string, record: DecisionRecordRow): Promise<void>;
+  getDecisionRecord(installationId: string, recordId: string): Promise<DecisionRecordRow | null>;
+  listDecisionRecords(installationId: string, routineId: string): Promise<DecisionRecordRow[]>;
+
+  /** Insert-only run-specific corrections and adjudications (migration 019). */
+  saveAdjudication(installationId: string, row: AdjudicationRecordRow): Promise<void>;
+  listAdjudications(installationId: string, routineId: string, runId?: string): Promise<AdjudicationRecordRow[]>;
 
   purgeRoutine(installationId: string, routineId: string): Promise<void>;
   purgeNamespace(installationId: string): Promise<void>;

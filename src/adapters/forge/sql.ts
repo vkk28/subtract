@@ -11,9 +11,11 @@ import type {
   TrialState,
 } from '@subtract/contracts';
 import type {
+  AdjudicationRecordRow,
   CapturePart,
   CasUpdateParams,
   CycleRecordRow,
+  DecisionRecordRow,
   RoutineHeadRow,
   RoutineVersionRow,
   NotificationRow,
@@ -954,8 +956,114 @@ export class ForgeSqlTrialStore implements TrialStore {
     }));
   }
 
+  async saveDecisionRecord(installationId: string, record: DecisionRecordRow): Promise<void> {
+    await this.exec.update(
+      `INSERT IGNORE INTO decision_record (
+        installation_id, record_id, routine_id, period_key, config_version, created_by, created_at, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        installationId,
+        record.recordId,
+        record.routineId,
+        record.periodKey,
+        record.configVersion,
+        record.createdBy,
+        record.createdAt,
+        JSON.stringify(record.payload),
+      ],
+    );
+  }
+
+  async getDecisionRecord(installationId: string, recordId: string): Promise<DecisionRecordRow | null> {
+    const rows = await this.exec.query<Record<string, unknown>>(
+      `SELECT * FROM decision_record WHERE installation_id = ? AND record_id = ? LIMIT 1`,
+      [installationId, recordId],
+    );
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      recordId: String(r.record_id),
+      routineId: String(r.routine_id),
+      periodKey: String(r.period_key),
+      configVersion: Number(r.config_version),
+      createdBy: String(r.created_by),
+      createdAt: String(r.created_at),
+      payload: JSON.parse(String(r.payload_json)) as Record<string, unknown>,
+    };
+  }
+
+  async listDecisionRecords(installationId: string, routineId: string): Promise<DecisionRecordRow[]> {
+    const rows = await this.exec.query<Record<string, unknown>>(
+      `SELECT * FROM decision_record WHERE installation_id = ? AND routine_id = ? ORDER BY created_at DESC LIMIT ${clampLimit(50, 200)}`,
+      [installationId, routineId],
+    );
+    return rows.map((r) => ({
+      recordId: String(r.record_id),
+      routineId: String(r.routine_id),
+      periodKey: String(r.period_key),
+      configVersion: Number(r.config_version),
+      createdBy: String(r.created_by),
+      createdAt: String(r.created_at),
+      payload: JSON.parse(String(r.payload_json)) as Record<string, unknown>,
+    }));
+  }
+
+  async saveAdjudication(installationId: string, row: AdjudicationRecordRow): Promise<void> {
+    await this.exec.update(
+      `INSERT IGNORE INTO adjudication_record (
+        installation_id, adjudication_id, routine_id, run_id, period_key, obligation_id,
+        subject_id, kind, author_id, created_at, supersedes_id, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        installationId,
+        row.adjudicationId,
+        row.routineId,
+        row.runId,
+        row.periodKey,
+        row.obligationId,
+        row.subjectId,
+        row.kind,
+        row.authorId,
+        row.createdAt,
+        row.supersedesId,
+        JSON.stringify({ rationale: row.rationale, evidenceRef: row.evidenceRef }),
+      ],
+    );
+  }
+
+  async listAdjudications(installationId: string, routineId: string, runId?: string): Promise<AdjudicationRecordRow[]> {
+    const rows = runId
+      ? await this.exec.query<Record<string, unknown>>(
+          `SELECT * FROM adjudication_record WHERE installation_id = ? AND routine_id = ? AND run_id = ? ORDER BY created_at ASC`,
+          [installationId, routineId, runId],
+        )
+      : await this.exec.query<Record<string, unknown>>(
+          `SELECT * FROM adjudication_record WHERE installation_id = ? AND routine_id = ? ORDER BY created_at ASC`,
+          [installationId, routineId],
+        );
+    return rows.map((r) => {
+      const extra = JSON.parse(String(r.payload_json)) as { rationale?: string; evidenceRef?: string };
+      return {
+        adjudicationId: String(r.adjudication_id),
+        routineId: String(r.routine_id),
+        runId: String(r.run_id),
+        periodKey: String(r.period_key),
+        obligationId: String(r.obligation_id),
+        subjectId: r.subject_id ? String(r.subject_id) : null,
+        kind: r.kind as AdjudicationRecordRow['kind'],
+        authorId: String(r.author_id),
+        createdAt: String(r.created_at),
+        supersedesId: r.supersedes_id ? String(r.supersedes_id) : null,
+        rationale: extra.rationale ?? '',
+        evidenceRef: extra.evidenceRef ?? '',
+      };
+    });
+  }
+
   async purgeRoutine(installationId: string, routineId: string): Promise<void> {
     const tables = [
+      'adjudication_record',
+      'decision_record',
       'response_record',
       'capture_part',
       'shared_task',
@@ -995,7 +1103,7 @@ export class ForgeSqlTrialStore implements TrialStore {
     for (const t of tables) {
       await this.exec.update(`DELETE FROM ${t} WHERE installation_id = ?`, [installationId]);
     }
-    for (const t of ['setup_draft', 'response_record', 'capture_part', 'shared_task', 'notification', 'routine_archive', 'retention_tombstone']) {
+    for (const t of ['setup_draft', 'adjudication_record', 'decision_record', 'response_record', 'capture_part', 'shared_task', 'notification', 'routine_archive', 'retention_tombstone']) {
       await this.exec.update(`DELETE FROM ${t} WHERE installation_id = ?`, [installationId]);
     }
   }

@@ -100,9 +100,16 @@ export const RESOLVER_COMMANDS = [
   'restoreArchived',
   'previewPurge',
   'runRetention',
-  'detectChanges',
   'importWorklogs',
   'getBreakEven',
+  'createDecisionRecord',
+  'getDecisionRecord',
+  'listDecisionRecords',
+  'recordAdjudication',
+  'listAdjudications',
+  'createSandboxRoutine',
+  'previewColdStart',
+  'rehearseFailure',
 ] as const;
 
 export type ResolverCommand = (typeof RESOLVER_COMMANDS)[number];
