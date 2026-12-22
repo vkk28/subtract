@@ -1,5 +1,14 @@
 # Release record
 
+## Forge production 2.4.0 · 22 December 2026
+
+[Application merge 21d701b](https://github.com/vkk28/subtract/commit/21d701b) (`PR #10`) merged `codex/subtract-podium` (`9447218`). [Main CI](https://github.com/vkk28/subtract/actions/runs/51079745831) passed (`verify`, 4m0s).
+
+- **Local release gate (Node v24.24.0 / npm 11.21.3):** Clean `npm ci`, `npm audit --omit=dev` (0 vulnerabilities), `npm audit` (0 vulnerabilities), `npm run guard:isolation` (passed), `npm run typecheck` (0 errors), `npm run lint` (0 errors), **171 Vitest tests across 33 files** (including `cross-surface-parity`, `a1`–`a5`, `adjudication-recovery-migrations`, `brand-assets`), **46 Chromium Playwright tests** (including `journey.spec.ts`, WCAG 2A/2AA axe light/dark, 320–1280px, 200% zoom, brand checks, WhatIf presets/Undo/Redo/branches, SandboxBuilder, RecoveryRehearsal, DecisionRecordModal), and authenticated **`forge lint`** (`No issues found.`).
+- **Deploy & scope integrity:** Minor upgrade **`2.4.0`** deployed to Forge `production` (`ari:cloud:ecosystem::app/c536ed79-b9a3-4dd6-b896-e4dc56377519`), Eligible for Runs on Atlassian, zero scope changes (all 8 scopes unchanged, major version `2` preserved, distribution link preserved, demo slot untouched). `forge install list` confirmed `subtract-proof-2811.atlassian.net` (Jira required + Confluence) is Version `2`, `Up-to-date`.
+- **Developer Console branding (directly verified after reload):** App Name updated from `"SUBTRACT"` to exact mixed-case **`Subtract`**; App Avatar updated from default orange `"S"` square to **`brand/subtract-512.png`** (white-minus indigo/mint mark).
+- **Pending live-site check:** Opening `https://subtract-proof-2811.atlassian.net` in the browser session redirected to `id.atlassian.com/login/select-account` (the developer account lacks Jira access on that proof site); re-open with the proof-site admin account to verify the refreshed 2.4.0 Jira/Confluence surfaces and migrations 018–019. Rovo Chat remains unverified.
+
 ## Forge production 2.3.0 · 21 December 2026
 
 [Application merge e6141ca](https://github.com/vkk28/subtract/commit/e6141ca64c3299783cde122eab1ad1349d23ae99) matched the tested tree. [PR checks](https://github.com/vkk28/subtract/actions/runs/50823172011) · [Main checks](https://github.com/vkk28/subtract/actions/runs/50823887216)

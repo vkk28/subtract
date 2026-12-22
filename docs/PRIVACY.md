@@ -1,4 +1,4 @@
-# SUBTRACT — Privacy, Security & Data Handling
+# Subtract — Privacy, Security & Data Handling
 
 **Production distribution.** The private link supports Jira alone. Confluence requires an additional selection. The installer was tested on an isolated site. No installer link, tenant identifier, user identity or live customer record is included in this report.
 
@@ -26,7 +26,7 @@
   - Normalized, mapped-field changelog events (IDs, normalized values, timestamps, sequence numbers) — not raw Jira issue payloads or arbitrary unmapped fields.
   - Permitted customer/case references selected in targeted check responses — **never** raw private account logs or free-form customer notes.
   - Confluence page ID, version number, selected phrase, short surrounding context, and SHA-256 fingerprint — **never** full Confluence page bodies.
-  - Frozen runs, plan hashes, prediction digests, separately stored evaluator reference IDs, action records, correlation markers, effort entries, and redacted audit events.
+  - Frozen runs, plan hashes, prediction digests, separately stored evaluator reference IDs, action records, correlation markers, effort entries, permission-checked occurrence decision records (`decision_record`), append-only discrepancy/correction logs (`adjudication_record`), and redacted audit events.
 - **What is never stored:** Bearer/OAuth tokens, raw account logs, full Confluence page bodies, unrestricted prompts, or employee performance rankings.
 - **No employee scoring:** SUBTRACT never ranks, scores, or grades individual people.
 - **No automatic customer contact:** The final business action is an assigned, acknowledged follow-up task. Actual customer contact always requires separate human confirmation.
@@ -46,6 +46,6 @@
 ## 4. Retention, Deletion & Logging
 
 - **Configurable retention:** Each routine defines `retentionDays` (default `90`, configurable `1–3650`).
-- **Owner-confirmed purge:** Coordinators can permanently remove a routine and all derived records (versions, snapshot parts, runs, references, cycle records, action records, effort entries, audit events, and job checkpoints) via `purgeReview`, requiring exact confirmation of the routine title.
+- **Owner-confirmed purge:** Coordinators can permanently remove a routine and all derived records (versions, snapshot parts, runs, references, cycle records, action records, effort entries, decision records, adjudication records, audit events, and job checkpoints) via `purgeReview`, requiring exact confirmation of the routine title.
 - **Sample reset:** Any tester can reset and erase their own isolated sample namespace at any time via **Reset sample**.
 - **Diagnostics** can contain timestamps, correlation IDs, operation names, truncated tenant identifiers and sanitized exception context. Restrict access. Do not paste raw logs, private installation links, customer evidence or account identifiers into public issues. Verify deletion separately for drafts, associated routines and external Jira records.
