@@ -12,11 +12,13 @@ The wrapper selects an unused loopback port and refuses an existing server. With
 
 ## Evidence for the release
 
-21 December 2026 · [release source and CI](BUILD_STATUS.md) · [test-to-feature map](../PROGRESS.md)
+22 December 2026 · [release source and CI](BUILD_STATUS.md) · [test-to-feature map](../PROGRESS.md)
 
 | Role and precondition | Expected | Observed | Status |
 |---|---|---|---|
-| Developer, Node 24 and locked dependencies | Typecheck, lint, unit, integration, contract, build, asset and manifest gates succeed | See release counts and CI | Local pass |
+| Developer, Node 24 and locked dependencies | Typecheck, lint, unit, acceptance, contract, integration, regression, build, asset and manifest gates succeed | 171 Vitest tests (33 files), 46 Chromium tests, both audits 0 vulnerabilities, authenticated Forge lint 0 issues | Local & CI pass |
+| Acceptance suites (`a1`–`a5`, `cross-surface-parity`, `adjudication-recovery-migrations`, `brand-assets`) | Dec 4 Harbor/Beacon, Nov 1,320/565/490/+75/+90/1,240, 3-group variants (210/35/190/295/20/55), oracle vs 40 seeded instances, 151×26 security redaction, ADD/REPLACE/all parity, migrations 001–019 & append-only adjudications, SHA-256 brand assets | All passed in CI run `51079745831` | Local & CI pass |
+| Continuous multi-session browser journey ([`journey.spec.ts`](../tests/e2e/journey.spec.ts)) | Separate contexts for Lead, Moss, Slate, Coral, Examiner, Outsider on SQLite store: draft isolation, 3-group setup, capture, blind evaluator, Decision Record, concern pause, `STALE_REVISION`, duplicate sweeps, shared-step link | Passed inside 46/46 Chromium suite (simulated Forge host transport only) | Local & CI pass |
 | Coordinator, producer and evaluator on local ports | Unvalidated work stays original, exact evidence permits progression, stale authority fails | [Regression suite](../tests/regression) and [lifecycle](../tests/integration/trial-lifecycle.test.ts) exercise service commands | Local pass |
 | Two simulated identities with a shared store | Draft survives reload and remains private | [Browser test](../tests/e2e/shared.spec.ts) resumes a named draft only as creator | Local pass |
 | Three producers and a coordinator, simulated Jira | Create from scratch, confirm origins, compare calendar, capture three cases | 210 today, 35 ordinary, 190 close, 295 for November. Draft alternatives 20 and 55. Three captured. Previewed and imported seven Jira fixture minutes. Verified savings stayed withheld | Local pass |
@@ -34,17 +36,15 @@ The browser host double replaces only the Forge bridge in the test context. The 
 
 ## Built sample measurements
 
-On 21 December 2026, Node 24.24.0 and local headless Chromium ran the production assets with the synthetic eight-Friday sample. After `npm run build`, run `node scripts/measure-sample.mjs`. Each pair uses a fresh context followed by a second page in that context. Times are medians of three pairs, from navigation to a visible control. A local verification run was also active. These timings exclude Atlassian hosting, bridge and product latency.
+On 22 December 2026 (production 2.4.0 build, commit `21d701b`), Node 24.24.0 and local headless Chromium ran the production assets with the synthetic eight-Friday sample. After `npm run build`, run `node scripts/measure-sample.mjs`. Each pair uses a fresh context followed by a second page in that context. Times are medians of three pairs, from navigation to a visible control. These timings exclude Atlassian hosting, bridge and product latency.
 
-| Local path | Cold ms | Warm ms | Total JS bytes | Gzip bytes |
+| Local path | Cold ms | Warm ms | Entry JS (raw / gzip) | Total JS (raw / gzip) |
 |---|---:|---:|---:|---:|
-| Workspace to Decisions button | 268 | 196 | 885,235 | 258,732 |
-| Issue panel to Open review | 979 | 950 | 890,286 | 260,641 |
-| Workspace through West recovery, click to result | 23 | 38 | 918,146 | 269,536 |
+| Workspace to Decisions button | 512 | 337 | 936,967 / 273,899 | 986,254 / 289,873 |
+| Issue panel to Open review | 1,378 | 1,076 | 941,910 / 275,774 | 941,910 / 275,774 |
+| Workspace click-to-change response | 30 | 27 | 936,967 / 273,899 | 986,254 / 289,873 |
 
-The final row times just the click and response. Byte counts include all distinct JavaScript chunks loaded along each path, including the local sample engine. Gzip sizes are calculated from the files. Cached transfers can be smaller. The 271.72 kB entry chunk (84.51 kB gzipped) grew from 260.90 kB (81.37 kB). All three sample paths together with their dependencies exceed the older 763 kB single chunk. These figures do not establish a reduction in total download.
-
-One in-memory capture run measured 24 ms for 151 issues over one week, 27 ms over 26 weeks and 45 ms for 1,001 issues over eight weeks. The respective serialized responses were 715, 2,734 and 1,366 KiB. Repeat the [volume tests](../tests/regression/capture-budget.test.ts) to check the payloads. Hosted capture, recovery latency and long-history SQL throughput still require live measurements.
+One in-memory capture run measured 8 ms for 151 issues over one week (780 KiB), 8 ms over 26 weeks (3,227 KiB, under the 3,500 KB budget after trimming redundant `policyReplay` fields on paged views), and 27 ms for 1,001 issues over eight weeks (1,518 KiB). Repeat the [volume tests](../tests/regression/capture-budget.test.ts) to check the payloads. Hosted capture, recovery latency and long-history SQL throughput still require live measurements.
 
 ## Clean-site verification checklist
 

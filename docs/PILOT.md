@@ -1,4 +1,4 @@
-# SUBTRACT — Impact & Pilot Evaluation Protocol
+# Subtract — Impact & Pilot Evaluation Protocol
 
 > No live business pilot has run. All sample effort figures are synthetic. The December sandbox walkthrough collected no time measurements.
 
@@ -69,5 +69,6 @@ on-time acknowledgment  = required pairs acknowledged on time / all required pai
   - Gross difference vs original: **830 min** (13 h 50 min)
   - Difference vs "every Friday" full detail: **750 min** (12 h 30 min)
   - Difference vs good manual alternative: **75 min** — setup overhead can easily erase that advantage!
-- **Withholding rule:** Whenever evidence is incomplete, an effort entry is `UNCONFIRMED`, or a required case is missed, verified savings are **withheld** (`null`).
+- **Withholding rule:** Whenever evidence is incomplete, an effort entry is `UNCONFIRMED`, any adjudication discrepancy remains unresolved (`DISCREPANCY_OPEN` / `CONFIRM_MISS` without an independent `DISCREPANCY_RESOLVED`), or a required case is missed, verified savings are **withheld** (`null`). Run authors cannot self-adjudicate discrepancies on their own run.
+- **Buyer economics & stress tests:** The break-even panel supports editing the manual comparator per occurrence (and locking it prospectively in live mode via `saveValidationPlan`), exact reversal triggers, role-level effort shifts, and a seeded sensitivity sweep. Generated sensitivity scenarios are strictly modeling aids — never customer traction or empirical probabilities.
 - **Release blocker:** Treat any missed required case as a release blocker for the affected routine until repaired and retested on a new independent period.

@@ -1,4 +1,4 @@
-# SUBTRACT — Installation & Operations Guide
+# Subtract — Installation & Operations Guide
 
 ## Install from an invitation
 
@@ -53,7 +53,7 @@ To test degraded modes locally, append query parameters:
 
 | Scope | Operations | Notes |
 |---|---|---|
-| `storage:app` | Forge SQL (`main`, MySQL) & async events | Single installation-scoped database, 17 ordered migrations (latest `017_create_setup_draft`) |
+| `storage:app` | Forge SQL (`main`, MySQL) & async events | Single installation-scoped database, 19 ordered migrations (latest `019_create_adjudication_record`) |
 | `read:jira-work` | `POST /rest/api/3/search/jql`, `POST /rest/api/3/changelog/bulkfetch`, `GET /rest/api/3/field`, `GET /rest/api/3/project/search`, `GET /rest/api/3/mypermissions`, `GET /rest/api/3/issue/{id}`, `GET /rest/api/3/issue/{id}/worklog`, `GET /rest/api/3/issue/createmeta/...`, `GET /rest/api/3/issue/{id}/transitions` | Always called `asUser()` for interactive reads |
 | `read:jira-user` | Participant lookup | Choose named owners |
 | `write:jira-work` | `POST /rest/api/3/issue`, `POST /rest/api/3/issueLink`, optional `POST /rest/api/3/issue/{id}/transitions` | Always previewed, authorized, correlation-marked, and read-back verified |
@@ -91,12 +91,12 @@ forge install --environment development --product jira --site "$ATLASSIAN_TEST_S
 
 For an existing site, record its installed major, deployed source, open cycles and fallback owners first. Restore original duties and close outstanding tasks before an incompatible change. Keep an approved record of configuration and audit references under the site's retention controls. Review new scopes in app management and approve the upgrade for each installed product. Contributors can use `forge install --upgrade --environment development --product jira --site "$ATLASSIAN_TEST_SITE"` on their dedicated development site. Repeat for Confluence only if installed.
 
-If provisioning stops, keep manual work in place, retry readiness and inspect the migration job using its correlation ID. Versions 011–017 add response records, capture parts, archive, shared tasks, notifications, retention tombstones and setup drafts. Check existing history and new draft writes after the last migration. Never delete tables or uninstall to retry. Roll forward with a compatible fix using the same app and environment. Rebuild from the last known working source only after checking compatibility with the current schema. Repeat the restricted-user and Automation FULL tests before restarting trials.
+If provisioning stops, keep manual work in place, retry readiness and inspect the migration job using its correlation ID. Versions 011–019 add response records, capture parts, archive, shared tasks, notifications, retention tombstones, setup drafts, `018_create_decision_record` (reopenable permission-checked occurrence snapshots), and `019_create_adjudication_record` (append-only run discrepancy and correction log). To forward-repair a partially migrated installation: re-run the readiness trigger (`subtract-migrations` queue retries safely with `CREATE TABLE IF NOT EXISTS`), verify both `decision_record` and `adjudication_record` accept writes in `listDecisionRecords` / `listAdjudications`, and confirm existing rows remain intact. Never delete tables or uninstall to retry. Roll forward with a compatible fix using the same app and environment. Rebuild from the last known working source only after checking compatibility with the current schema. Repeat the restricted-user and Automation FULL tests before restarting trials.
 
 ## 5. First-Run SQL Provisioning & Configuration
 
 1. On install or upgrade, `subtract-lifecycle-trigger` queues a serialized migration job on `subtract-migrations` (and the 5-minute `subtract-recovery-sweep` scheduled trigger checks readiness for missed runs and minor upgrades).
-2. While Forge SQL provisions and runs 17 migrations (`001_create_routine_head` through `017_create_setup_draft`), the app can show **SUBTRACT is still setting up storage**. Select **Try again** or **Open the sample instead**.
+2. While Forge SQL provisions and runs 19 migrations (`001_create_routine_head` through `019_create_adjudication_record`), the app can show **Subtract is still setting up storage**. Select **Try again** or **Open the sample instead**.
 3. Once ready, open **Apps → SUBTRACT** in Jira:
    - Name the output, audiences and close requirement. Map the exact project, group values and promised date. Preview field values and resolve missing or ambiguous groups. Assign distinct producers, recipients, evaluator, Finance and backup. Save a draft and check it after reload.
    - Confirm cadence, local cutoff, delivery and manual fallback. Create the routine. Capture Jira history, resolve gaps and obtain owner confirmation of where edits originate.
@@ -115,7 +115,7 @@ Connect an OAuth-capable client to the [Forge MCP endpoint](https://developer.at
 1. List the tools. Expect only `price_request` and `explain_gap`.
 2. For a review with multiple unbound requirements, call `price_request` with `reviewName`, `cadence` set to `BIWEEKLY` and a local `startDate` in YYYY-MM-DD format. Choose the intended requirement from the clarification. Pass its returned value as the string `requirementIds`.
 3. Verify that the tool asks for the missing anchor. Repeat with `anchorDate` set to the first intended occurrence. Check all four dates. This action adds the request while preserving existing obligations. A replacement preview can give a different total. For `AD_HOC`, provide comma-separated `dates`.
-4. Call `explain_gap` with the same review name and exact `group` label. A modeled CHECK does not authorize skipping the original work. Disconnect and restore the site's prior setting after a temporary test.
+4. Call `explain_gap` with the same review name and exact `group` label (or `group: "all"` / omitted `group` with optional `occurrence` for a routine-wide summary of what breaks and the smallest safe alternative). For `price_request`, pass `changeMode: "ADD"` (default) to keep existing obligations or `"REPLACE"` to swap schedules on the target requirements, and optionally `requirementQuery` to match by human label. Optional client instructions live in [`skills/subtract-mcp/SKILL.md`](../skills/subtract-mcp/SKILL.md). A modeled CHECK does not authorize skipping the original work. Disconnect and restore the site's prior setting after a temporary test.
 
 ---
 
